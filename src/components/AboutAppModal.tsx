@@ -1,0 +1,138 @@
+import { useState } from 'react';
+import { X, ShieldCheck, BellRing, QrCode, Users, ZoomIn } from 'lucide-react';
+
+interface AboutAppModalProps {
+  onClose: () => void;
+}
+
+const APP_LOGO = '/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png';
+
+export function AboutAppModal({ onClose }: AboutAppModalProps) {
+  const [expandedLogo, setExpandedLogo] = useState(false);
+
+  return (
+    <>
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
+        onClick={onClose}
+      >
+        <div
+          className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden relative"
+          onClick={e => e.stopPropagation()}
+        >
+          <div className="h-2 bg-gradient-to-r from-blue-600 via-emerald-500 to-teal-500" />
+
+          <div className="p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => setExpandedLogo(true)}
+                  className="group relative w-16 h-16 rounded-2xl bg-white p-1.5 border border-slate-200 dark:border-slate-700 shadow-sm shrink-0 overflow-hidden cursor-zoom-in hover:scale-105 hover:border-blue-400 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  title="Clique para ampliar a logo em tamanho real"
+                  aria-label="Ampliar logo do TeDevo"
+                >
+                  <img
+                    src={APP_LOGO}
+                    alt="Logo TeDevo"
+                    className="w-full h-full object-contain"
+                  />
+                  <span className="absolute bottom-1 right-1 w-5 h-5 rounded-md bg-slate-900/75 text-white flex items-center justify-center opacity-80 group-hover:opacity-100 transition-opacity">
+                    <ZoomIn className="w-3 h-3" />
+                  </span>
+                </button>
+                <div>
+                  <h3 className="text-xl font-bold text-slate-900 dark:text-white leading-tight">
+                    TeDevo
+                  </h3>
+                  <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mt-0.5">
+                    Controle de dívidas e contas entre família e amigos
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Fechar"
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 flex items-center justify-center transition-colors shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              O <strong>TeDevo</strong> serve para organizar empréstimos, contas divididas, parcelamentos e serviços recorrentes (como diarista) direto pelo número de telefone, sem planilhas ou cobranças constrangedoras.
+            </p>
+
+            <div className="space-y-2.5 text-xs">
+              <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
+                <Users className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                <div className="text-slate-700 dark:text-slate-300">
+                  <strong className="text-slate-900 dark:text-white">Saldo Líquido Familiar:</strong> acompanhe em tempo real quanto você deve, quanto tem para receber e o saldo final com cada pessoa.
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
+                <QrCode className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div className="text-slate-700 dark:text-slate-300">
+                  <strong className="text-slate-900 dark:text-white">Pagamentos e Pix Fácil:</strong> registre pagamentos parciais ou totais, crie cobranças parceladas e copie a chave Pix de qualquer membro.
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
+                <BellRing className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-slate-700 dark:text-slate-300">
+                  <strong className="text-slate-900 dark:text-white">Lembretes Push Automáticos:</strong> configure avisos periódicos para lembrar devedores com pendências.
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
+                <ShieldCheck className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
+                <div className="text-slate-700 dark:text-slate-300">
+                  <strong className="text-slate-900 dark:text-white">Cadastro Protegido por PIN:</strong> somente o próprio membro edita seus dados, e trocas de telefone exigem confirmação dos envolvidos nas contas.
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full min-h-[44px] py-2.5 bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white font-semibold rounded-xl text-xs sm:text-sm transition-colors flex items-center justify-center gap-2"
+            >
+              <span>Entendi</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Full-size logo viewer */}
+      {expandedLogo && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-md cursor-zoom-out"
+          onClick={() => setExpandedLogo(false)}
+        >
+          <button
+            type="button"
+            onClick={() => setExpandedLogo(false)}
+            aria-label="Fechar visualização da logo"
+            className="absolute top-4 right-4 min-h-[44px] min-w-[44px] rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors"
+          >
+            <X className="w-6 h-6" />
+          </button>
+
+          <div
+            className="bg-white rounded-3xl p-4 sm:p-6 shadow-2xl max-w-[92vw] max-h-[85vh] flex items-center justify-center"
+            onClick={e => e.stopPropagation()}
+          >
+            <img
+              src={APP_LOGO}
+              alt="Logo TeDevo em tamanho real"
+              className="max-w-full max-h-[75vh] w-auto h-auto object-contain"
+            />
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

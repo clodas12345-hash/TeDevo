@@ -1,16 +1,22 @@
-import { User, Debt, Payment } from '../types';
-import { ArrowUpRight, ArrowDownLeft, Plus, DollarSign, Calendar, Clock, CheckCircle2, AlertCircle, Smartphone, Cloud } from 'lucide-react';
+import { User, Debt, Payment, ProfileUpdateRequest, PhoneChangeRequest } from '../types';
+import { KpiTopic } from './TopicDetailModal';
+import { UserAvatar } from './UserAvatar';
+import { ArrowUpRight, ArrowDownLeft, Plus, DollarSign, Clock, CheckCircle2, AlertCircle, Smartphone, Cloud, ChevronRight, UserCheck, Phone } from 'lucide-react';
 
 interface DashboardProps {
   currentUser: User;
   users: User[];
   debts: Debt[];
   payments: Payment[];
+  profileUpdates?: ProfileUpdateRequest[];
+  phoneChangeRequests?: PhoneChangeRequest[];
   onOpenAddDebt: () => void;
   onOpenPayment: () => void;
-  onQuickDiarista: () => void;
+  onQuickDiarista?: () => void;
   onSelectTab: (tab: string) => void;
   onOpenPermissions?: () => void;
+  onOpenNotifications?: () => void;
+  onOpenTopic?: (topic: KpiTopic) => void;
 }
 
 export function Dashboard({
@@ -18,11 +24,14 @@ export function Dashboard({
   users,
   debts,
   payments,
+  profileUpdates = [],
+  phoneChangeRequests = [],
   onOpenAddDebt,
   onOpenPayment,
-  onQuickDiarista,
   onSelectTab,
-  onOpenPermissions
+  onOpenPermissions,
+  onOpenNotifications,
+  onOpenTopic
 }: DashboardProps) {
   // Calculate totals
   // If I am the debtor (debtorPhone === currentUser.phone) and status === 'confirmed' -> I owe this amount
@@ -44,6 +53,16 @@ export function Dashboard({
     d => d.debtorPhone === currentUser.phone && d.status === 'pending_confirmation'
   ).length;
 
+  const pendingProfileUpdatesCount = profileUpdates.filter(
+    pu => pu.targetPhone === currentUser.phone && pu.status === 'pending'
+  ).length;
+
+  const pendingPhoneChangeCount = phoneChangeRequests.filter(
+    pc =>
+      pc.status === 'pending' &&
+      pc.approvals.some(a => a.phone === currentUser.phone && a.status === 'pending')
+  ).length;
+
   const getUserName = (phone: string) => {
     const u = users.find(user => user.phone === phone);
     return u ? u.name : phone;
@@ -55,9 +74,12 @@ export function Dashboard({
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 sm:p-7 border border-slate-200/80 dark:border-slate-800 shadow-sm relative overflow-hidden">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-2xl shrink-0 border border-slate-200 dark:border-slate-700">
-              {currentUser.avatar || '👤'}
-            </div>
+            <UserAvatar
+              avatar={currentUser.avatar}
+              name={currentUser.name}
+              className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+              textClassName="text-2xl"
+            />
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -141,88 +163,147 @@ export function Dashboard({
         </div>
       )}
 
+      {/* Pending Profile Update Request Banner */}
+      {pendingProfileUpdatesCount > 0 && onOpenNotifications && (
+        <div
+          onClick={onOpenNotifications}
+          className="bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 rounded-2xl p-4 flex items-center justify-between gap-3 cursor-pointer hover:bg-teal-100/60 dark:hover:bg-teal-900/40 transition-colors"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-teal-600 text-white rounded-xl flex items-center justify-center shrink-0">
+              <UserCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-teal-900 dark:text-teal-200">
+                {pendingProfileUpdatesCount === 1
+                  ? 'Alguém enviou dados para atualizar seu cadastro'
+                  : `${pendingProfileUpdatesCount} sugestões enviadas para seu cadastro`}
+              </h4>
+              <p className="text-xs text-teal-700 dark:text-teal-400">
+                Apenas você pode alterar seus dados. Toque para revisar e aplicar ou recusar.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-semibold text-teal-800 dark:text-teal-300 bg-teal-200/60 dark:bg-teal-900/60 px-3 py-1.5 rounded-xl shrink-0">
+            Revisar &rarr;
+          </span>
+        </div>
+      )}
+
+      {/* Pending Phone Change Request Banner */}
+      {pendingPhoneChangeCount > 0 && onOpenNotifications && (
+        <div
+          onClick={onOpenNotifications}
+          className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-2xl p-4 flex items-center justify-between gap-3 cursor-pointer hover:bg-blue-100/60 dark:hover:bg-blue-900/40 transition-colors"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-blue-600 text-white rounded-xl flex items-center justify-center shrink-0">
+              <Phone className="w-5 h-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-blue-900 dark:text-blue-200">
+                {pendingPhoneChangeCount === 1
+                  ? 'Solicitação de troca de número aguardando seu aceite'
+                  : `${pendingPhoneChangeCount} trocas de número aguardando seu aceite`}
+              </h4>
+              <p className="text-xs text-blue-700 dark:text-blue-400">
+                Aceite a alteração para atualizar automaticamente as contas vinculadas entre vocês.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-semibold text-blue-800 dark:text-blue-300 bg-blue-200/60 dark:bg-blue-900/60 px-3 py-1.5 rounded-xl shrink-0">
+            Responder &rarr;
+          </span>
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* Total Owed By Me - Red outline in volta */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border-2 border-red-500 shadow-md shadow-red-500/10 relative overflow-hidden">
-          <div className="flex items-center justify-between mb-4">
-            <span className="text-xs font-bold text-red-600 dark:text-red-400 uppercase tracking-wider flex items-center gap-1.5">
-              <span>🔴</span>
-              <span>Você Deve</span>
-            </span>
-            <div className="w-10 h-10 bg-red-100 dark:bg-red-950/60 text-red-600 rounded-xl flex items-center justify-center">
-              <ArrowUpRight className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="text-3xl font-black text-red-600 dark:text-red-400 tabular-nums">
-            R$ {totalIOwe.toFixed(2)}
-          </div>
-          <p className="text-xs text-slate-500 mt-2">
-            {myConfirmedDebts.length} {myConfirmedDebts.length === 1 ? 'conta ativa' : 'contas ativas'} pendentes de acerto
-          </p>
-        </div>
-
-        {/* Total Owed To Me - Green outline in volta */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border-2 border-emerald-500 shadow-md shadow-emerald-500/10 relative overflow-hidden">
-          <div className="flex items-center justify-between mb-4">
-            <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
-              <span>🟢</span>
-              <span>Te Devem (Para Receber)</span>
-            </span>
-            <div className="w-10 h-10 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 rounded-xl flex items-center justify-center">
-              <ArrowDownLeft className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="text-3xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-            R$ {totalOwedToMe.toFixed(2)}
-          </div>
-          <p className="text-xs text-slate-500 mt-2">
-            {othersOweMe.length} {othersOweMe.length === 1 ? 'pessoa te deve' : 'pessoas te devem'}
-          </p>
-        </div>
-
-        {/* Net Balance */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm relative overflow-hidden">
-          <div className="flex items-center justify-between mb-4">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Saldo Líquido Comunitário</span>
-            <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${netBalance >= 0 ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}`}>
-              <DollarSign className="w-5 h-5" />
-            </div>
-          </div>
-          <div className={`text-3xl font-black tabular-nums ${netBalance >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-            {netBalance >= 0 ? `+ R$ ${netBalance.toFixed(2)}` : `- R$ ${Math.abs(netBalance).toFixed(2)}`}
-          </div>
-          <p className="text-xs text-slate-500 mt-2">
-            {netBalance >= 0 ? 'Você tem saldo positivo geral' : 'Você está devendo no total geral'}
-          </p>
-        </div>
-      </div>
-
-      {/* Quick Diarista Shortcut Card (per user requirement) */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div className="flex items-start gap-4">
-          <div className="w-12 h-12 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-2xl flex items-center justify-center text-2xl shrink-0 shadow-xs">
-            🧹
-          </div>
+        <button
+          type="button"
+          onClick={() => onOpenTopic?.('owe')}
+          className="text-left w-full bg-white dark:bg-slate-900 rounded-2xl p-6 border-2 border-red-500 shadow-md shadow-red-500/10 hover:shadow-lg hover:bg-red-50/15 dark:hover:bg-red-950/15 transition-all cursor-pointer active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 relative overflow-hidden flex flex-col justify-between"
+        >
           <div>
-            <div className="flex items-center gap-2">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                Atalho Rápido: Diarista (Faxina Quinzenal)
-              </h3>
-              <span className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold rounded-full border border-slate-200 dark:border-slate-700">
-                R$ 150 / 15 dias
+            <div className="flex items-center justify-between mb-4">
+              <span className="text-xs font-bold text-red-600 dark:text-red-400 uppercase tracking-wider flex items-center gap-1.5">
+                <span>🔴</span>
+                <span>Você Deve</span>
               </span>
+              <div className="w-10 h-10 bg-red-100 dark:bg-red-950/60 text-red-600 rounded-xl flex items-center justify-center">
+                <ArrowUpRight className="w-5 h-5" />
+              </div>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              "A diarista faz faxina no meu apartamento de 15 em 15 dias. Fico devendo média de R$ 150, pago com 30 dias."
+            <div className="text-3xl font-black text-red-600 dark:text-red-400 tabular-nums">
+              R$ {totalIOwe.toFixed(2)}
+            </div>
+            <p className="text-xs text-slate-500 mt-2">
+              {myConfirmedDebts.length} {myConfirmedDebts.length === 1 ? 'conta ativa' : 'contas ativas'} pendentes de acerto
             </p>
           </div>
-        </div>
+          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs font-semibold text-red-600 dark:text-red-400">
+            <span>Ver valores e membros</span>
+            <ChevronRight className="w-4 h-4" />
+          </div>
+        </button>
+
+        {/* Total Owed To Me - Green outline in volta */}
         <button
-          onClick={onQuickDiarista}
-          className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold rounded-xl shadow-xs transition-all whitespace-nowrap active:scale-95"
+          type="button"
+          onClick={() => onOpenTopic?.('receive')}
+          className="text-left w-full bg-white dark:bg-slate-900 rounded-2xl p-6 border-2 border-emerald-500 shadow-md shadow-emerald-500/10 hover:shadow-lg hover:bg-emerald-50/15 dark:hover:bg-emerald-950/15 transition-all cursor-pointer active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 relative overflow-hidden flex flex-col justify-between"
         >
-          Adicionar Faxina R$ 150
+          <div>
+            <div className="flex items-center justify-between mb-4">
+              <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
+                <span>🟢</span>
+                <span>Te Devem</span>
+              </span>
+              <div className="w-10 h-10 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 rounded-xl flex items-center justify-center">
+                <ArrowDownLeft className="w-5 h-5" />
+              </div>
+            </div>
+            <div className="text-3xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+              R$ {totalOwedToMe.toFixed(2)}
+            </div>
+            <p className="text-xs text-slate-500 mt-2">
+              {othersOweMe.length} {othersOweMe.length === 1 ? 'pessoa te deve' : 'pessoas te devem'}
+            </p>
+          </div>
+          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+            <span>Ver valores e membros</span>
+            <ChevronRight className="w-4 h-4" />
+          </div>
+        </button>
+
+        {/* Net Balance - Blue outline */}
+        <button
+          type="button"
+          onClick={() => onOpenTopic?.('balance')}
+          className="text-left w-full bg-white dark:bg-slate-900 rounded-2xl p-6 border-2 border-blue-500 shadow-md shadow-blue-500/10 hover:shadow-lg hover:bg-blue-50/15 dark:hover:bg-blue-950/15 transition-all cursor-pointer active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 relative overflow-hidden flex flex-col justify-between"
+        >
+          <div>
+            <div className="flex items-center justify-between mb-4">
+              <span className="text-xs font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider flex items-center gap-1.5">
+                <span>🔵</span>
+                <span>Saldo Líquido Familiar</span>
+              </span>
+              <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
+                <DollarSign className="w-5 h-5" />
+              </div>
+            </div>
+            <div className="text-3xl font-black tabular-nums text-blue-600 dark:text-blue-400">
+              {netBalance >= 0 ? `+ R$ ${netBalance.toFixed(2)}` : `- R$ ${Math.abs(netBalance).toFixed(2)}`}
+            </div>
+            <p className="text-xs text-slate-500 mt-2">
+              {netBalance >= 0 ? 'Você tem saldo positivo geral' : 'Você está devendo no total geral'}
+            </p>
+          </div>
+          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs font-semibold text-blue-600 dark:text-blue-400">
+            <span>Ver valores e membros</span>
+            <ChevronRight className="w-4 h-4" />
+          </div>
         </button>
       </div>
 

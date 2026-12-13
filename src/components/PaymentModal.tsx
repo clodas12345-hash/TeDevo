@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { User, Debt } from '../types';
-import { X, DollarSign, FileText, CheckCircle2 } from 'lucide-react';
+import { copyToClipboard } from './UserAvatar';
+import { X, DollarSign, FileText, CheckCircle2, Copy, Check, QrCode } from 'lucide-react';
 
 interface PaymentModalProps {
   currentUser: User;
@@ -11,15 +12,29 @@ interface PaymentModalProps {
 }
 
 export function PaymentModal({ currentUser, users, selectedDebt, onClose, onSuccess }: PaymentModalProps) {
-  const [debtId, setDebtId] = useState(selectedDebt ? selectedDebt.id : '');
+  const [debtId] = useState(selectedDebt ? selectedDebt.id : '');
   const [amount, setAmount] = useState(selectedDebt ? selectedDebt.amount.toString() : '');
   const [note, setNote] = useState(selectedDebt ? `Pagamento referente a: ${selectedDebt.description}` : 'Pagamento parcial/total');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [copiedPix, setCopiedPix] = useState(false);
 
+  const getUser = (phone: string) => users.find(user => user.phone === phone);
   const getUserName = (phone: string) => {
-    const u = users.find(user => user.phone === phone);
+    const u = getUser(phone);
     return u ? u.name : phone;
+  };
+
+  const creditorUser = selectedDebt ? getUser(selectedDebt.creditorPhone) : undefined;
+  const pixToCopy = creditorUser?.pixKey || (selectedDebt ? selectedDebt.creditorPhone : '');
+
+  const handleCopyPix = async () => {
+    if (!pixToCopy) return;
+    const ok = await copyToClipboard(pixToCopy);
+    if (ok) {
+      setCopiedPix(true);
+      setTimeout(() => setCopiedPix(false), 2000);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -114,6 +129,41 @@ export function PaymentModal({ currentUser, users, selectedDebt, onClose, onSucc
             <div className="text-slate-500 mt-0.5 text-[11px]">
               Credor: <strong className="text-slate-700 dark:text-slate-200">{getUserName(selectedDebt.creditorPhone)}</strong>
             </div>
+
+            {selectedDebt.debtorPhone === currentUser.phone && pixToCopy && (
+              <div className="mt-3 pt-2.5 border-t border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <QrCode className="w-3 h-3 text-teal-600" />
+                    <span>{creditorUser?.pixKey ? 'Chave Pix para pagamento' : 'Pix sugerido (Telefone)'}</span>
+                  </span>
+                  <div className="text-xs font-mono font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                    {pixToCopy}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyPix}
+                  className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 ${
+                    copiedPix
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white'
+                  }`}
+                >
+                  {copiedPix ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Copiado!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copiar Pix</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
         )}
 

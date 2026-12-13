@@ -8,6 +8,7 @@ interface NavbarProps {
   notifications: NotificationItem[];
   onOpenNotifications: () => void;
   onOpenPermissions: () => void;
+  onOpenAbout: () => void;
   onLogout: () => void;
 }
 
@@ -18,6 +19,7 @@ export function Navbar({
   notifications,
   onOpenNotifications,
   onOpenPermissions,
+  onOpenAbout,
   onLogout
 }: NavbarProps) {
   const unreadCount = notifications.filter(
@@ -27,11 +29,19 @@ export function Navbar({
   return (
     <header className="sticky top-0 z-30 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-        {/* Zone 1: Brand Wordmark */}
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 bg-emerald-600 text-white rounded-xl flex items-center justify-center font-bold text-xl shadow-md shadow-emerald-600/20">
-            🤝
-          </div>
+        {/* Zone 1: Brand Wordmark (clickable logo opens app overview) */}
+        <button
+          type="button"
+          onClick={onOpenAbout}
+          className="flex items-center gap-3 text-left rounded-2xl p-1 -ml-1 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          title="Toque para saber para que serve o TeDevo"
+          aria-label="Sobre o aplicativo TeDevo"
+        >
+          <img
+            src="/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png"
+            alt="Logo TeDevo"
+            className="w-10 h-10 rounded-xl object-contain bg-white p-0.5 border border-slate-200 dark:border-slate-700 shadow-sm shrink-0"
+          />
           <div>
             <h1 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white leading-none">
               TeDevo
@@ -40,7 +50,7 @@ export function Navbar({
               Comunidade de Dívidas
             </span>
           </div>
-        </div>
+        </button>
 
         {/* Zone 2: 3-4 Nav Links */}
         <nav className="hidden md:flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">

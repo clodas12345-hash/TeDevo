@@ -2,8 +2,40 @@ export interface User {
   id: string;
   name: string;
   phone: string;
-  pin: string;
+  pin?: string;
   avatar?: string;
+  pixKey?: string;
+}
+
+export interface ProfileUpdateRequest {
+  id: string;
+  targetPhone: string;
+  senderPhone: string;
+  proposedName?: string;
+  proposedAvatar?: string;
+  proposedPixKey?: string;
+  note?: string;
+  status: 'pending' | 'accepted' | 'rejected';
+  createdAt: string;
+  respondedAt?: string;
+}
+
+export interface PhoneChangeApproval {
+  phone: string;
+  status: 'pending' | 'accepted' | 'rejected';
+  respondedAt?: string;
+}
+
+export interface PhoneChangeRequest {
+  id: string;
+  userId: string;
+  oldPhone: string;
+  newPhone: string;
+  requesterName: string;
+  approvals: PhoneChangeApproval[];
+  status: 'pending' | 'completed' | 'rejected';
+  createdAt: string;
+  completedAt?: string;
 }
 
 export interface Debt {
@@ -38,12 +70,31 @@ export interface NotificationItem {
   id: string;
   recipientPhone: string;
   senderPhone: string;
-  type: 'debt_request' | 'debt_confirmed' | 'payment_received' | 'rejected';
+  type:
+    | 'debt_request'
+    | 'debt_confirmed'
+    | 'payment_received'
+    | 'payment_reminder'
+    | 'rejected'
+    | 'profile_update_request'
+    | 'profile_update_response'
+    | 'phone_change_request'
+    | 'phone_change_response';
   title: string;
   message: string;
   relatedId: string;
   read: boolean;
   createdAt: string;
+}
+
+export interface AutoReminderConfig {
+  creditorPhone: string;
+  enabled: boolean;
+  frequencyHours: number;
+  includeUnconfirmed: boolean;
+  onlyNearOrOverdue: boolean;
+  lastRunAt?: string;
+  lastSentCount?: number;
 }
 
 export interface RecurringItem {
@@ -55,4 +106,8 @@ export interface RecurringItem {
   frequencyDays: number;
   nextDueDate: string;
   description: string;
+  isInstallment?: boolean;
+  totalInstallments?: number;
+  installmentTotalAmount?: number;
+  role?: 'i_am_debtor' | 'i_am_creditor';
 }

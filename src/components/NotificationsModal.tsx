@@ -1,33 +1,122 @@
-import { User, NotificationItem } from '../types';
-import { X, Bell, CheckCircle2, ArrowRight } from 'lucide-react';
+import { useState } from 'react';
+import { User, NotificationItem, ProfileUpdateRequest, PhoneChangeRequest } from '../types';
+import { UserAvatar } from './UserAvatar';
+import { X, Bell, CheckCircle2, ArrowRight, Check, UserCheck, Phone } from 'lucide-react';
 
 interface NotificationsModalProps {
   currentUser: User;
   users: User[];
   notifications: NotificationItem[];
+  profileUpdates?: ProfileUpdateRequest[];
+  phoneChangeRequests?: PhoneChangeRequest[];
+  sessionVerified?: boolean;
   onClose: () => void;
   onMarkRead: (id: string) => void;
   onGoToDebts: () => void;
+  onRespondProfileUpdate?: (
+    id: string,
+    action: 'accept' | 'reject',
+    pinForReauth?: string
+  ) => Promise<void>;
+  onRespondPhoneChange?: (
+    id: string,
+    action: 'accept' | 'reject',
+    pinForReauth?: string
+  ) => Promise<void>;
 }
 
 export function NotificationsModal({
   currentUser,
   users,
   notifications,
+  profileUpdates = [],
+  phoneChangeRequests = [],
+  sessionVerified = false,
   onClose,
   onMarkRead,
-  onGoToDebts
+  onGoToDebts,
+  onRespondProfileUpdate,
+  onRespondPhoneChange
 }: NotificationsModalProps) {
   const myNotifs = notifications.filter(n => n.recipientPhone === currentUser.phone);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [reauthRequestId, setReauthRequestId] = useState<string | null>(null);
+  const [reauthAction, setReauthAction] = useState<'accept' | 'reject'>('accept');
+  const [reauthPin, setReauthPin] = useState('');
+  const [actionError, setActionError] = useState('');
 
   const getUserName = (phone: string) => {
     const u = users.find(user => user.phone === phone);
     return u ? u.name : phone;
   };
 
+  const handleProfileRespond = async (
+    requestId: string,
+    action: 'accept' | 'reject',
+    pin?: string
+  ) => {
+    if (!onRespondProfileUpdate) return;
+    if (!sessionVerified && !pin) {
+      setReauthRequestId(requestId);
+      setReauthAction(action);
+      setActionError('');
+      return;
+    }
+    setBusyId(requestId);
+    setActionError('');
+    try {
+      await onRespondProfileUpdate(requestId, action, pin);
+      setReauthRequestId(null);
+      setReauthPin('');
+    } catch (err: any) {
+      if (err?.requiresReauth) {
+        setReauthRequestId(requestId);
+        setReauthAction(action);
+      }
+      setActionError(err.message || 'Erro ao responder solicitação.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handlePhoneChangeRespond = async (
+    requestId: string,
+    action: 'accept' | 'reject',
+    pin?: string
+  ) => {
+    if (!onRespondPhoneChange) return;
+    if (!sessionVerified && !pin) {
+      setReauthRequestId(requestId);
+      setReauthAction(action);
+      setActionError('');
+      return;
+    }
+    setBusyId(requestId);
+    setActionError('');
+    try {
+      await onRespondPhoneChange(requestId, action, pin);
+      setReauthRequestId(null);
+      setReauthPin('');
+    } catch (err: any) {
+      if (err?.requiresReauth) {
+        setReauthRequestId(requestId);
+        setReauthAction(action);
+      }
+      setActionError(err.message || 'Erro ao responder troca de número.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-      <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 p-6 sm:p-8 relative max-h-[85vh] flex flex-col">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 p-6 sm:p-8 relative max-h-[85vh] flex flex-col"
+        onClick={e => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800 mb-4 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 rounded-xl flex items-center justify-center">
@@ -38,11 +127,12 @@ export function NotificationsModal({
                 Notificações & Alertas
               </h3>
               <p className="text-xs text-slate-500">
-                Avisos de novas dívidas, confirmações e pagamentos.
+                Dívidas, atualizações cadastrais e pagamentos.
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-500"
           >
@@ -50,9 +140,23 @@ export function NotificationsModal({
           </button>
         </div>
 
+        {actionError && (
+          <div className="mb-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 shrink-0">
+            {actionError}
+          </div>
+        )}
+
         <div className="space-y-3 overflow-y-auto flex-1 pr-1">
           {myNotifs.map(n => {
             const senderName = getUserName(n.senderPhone);
+            const updateReq =
+              n.type === 'profile_update_request'
+                ? profileUpdates.find(pu => pu.id === n.relatedId)
+                : undefined;
+            const phoneChangeReq =
+              n.type === 'phone_change_request'
+                ? phoneChangeRequests.find(pc => pc.id === n.relatedId)
+                : undefined;
 
             return (
               <div
@@ -81,8 +185,11 @@ export function NotificationsModal({
                     </span>
                   </div>
 
-                  {!n.read && (
+                  {!n.read &&
+                    n.type !== 'profile_update_request' &&
+                    n.type !== 'phone_change_request' && (
                     <button
+                      type="button"
                       onClick={() => onMarkRead(n.id)}
                       className="p-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-emerald-100 text-emerald-600 text-xs font-medium border border-slate-200 dark:border-slate-700 shrink-0"
                       title="Marcar como lida"
@@ -92,21 +199,270 @@ export function NotificationsModal({
                   )}
                 </div>
 
-                {n.type === 'debt_request' && (
+                {(n.type === 'debt_request' || n.type === 'payment_reminder') && (
                   <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700/60 flex justify-end">
                     <button
+                      type="button"
                       onClick={() => {
                         onMarkRead(n.id);
                         onClose();
                         onGoToDebts();
                       }}
-                      className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-semibold flex items-center gap-1 shadow-sm"
+                      className={`px-3 py-1.5 text-white rounded-xl text-xs font-semibold flex items-center gap-1 shadow-sm ${
+                        n.type === 'payment_reminder'
+                          ? 'bg-amber-600 hover:bg-amber-700'
+                          : 'bg-emerald-600 hover:bg-emerald-700'
+                      }`}
                     >
-                      <span>Ver Dívida para Confirmar</span>
+                      <span>
+                        {n.type === 'payment_reminder' ? 'Ver Dívida / Pagar' : 'Ver Dívida para Confirmar'}
+                      </span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 )}
+
+                {n.type === 'profile_update_request' && updateReq && (
+                  <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700/60 space-y-3">
+                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                      <div className="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-200">
+                        <UserCheck className="w-4 h-4 text-teal-600" />
+                        <span>Dados sugeridos para seu cadastro:</span>
+                      </div>
+
+                      {updateReq.proposedAvatar && (
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-slate-500">Nova foto:</span>
+                          <UserAvatar
+                            avatar={updateReq.proposedAvatar}
+                            name={updateReq.proposedName || currentUser.name}
+                            className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                            textClassName="text-lg"
+                          />
+                        </div>
+                      )}
+
+                      {updateReq.proposedName && (
+                        <div>
+                          <span className="text-slate-500">Nome: </span>
+                          <strong className="text-slate-900 dark:text-white">{updateReq.proposedName}</strong>
+                        </div>
+                      )}
+
+                      {updateReq.proposedPixKey && (
+                        <div>
+                          <span className="text-slate-500">Chave Pix: </span>
+                          <strong className="font-mono text-slate-900 dark:text-white break-all">
+                            {updateReq.proposedPixKey}
+                          </strong>
+                        </div>
+                      )}
+
+                      {updateReq.note && (
+                        <div className="text-slate-600 dark:text-slate-300 italic">
+                          "{updateReq.note}"
+                        </div>
+                      )}
+                    </div>
+
+                    {updateReq.status === 'pending' && onRespondProfileUpdate ? (
+                      <div className="space-y-2">
+                        {reauthRequestId === updateReq.id && (
+                          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2">
+                            <label className="block text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                              Confirme seu PIN para aplicar no seu cadastro:
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="password"
+                                maxLength={8}
+                                placeholder="PIN (4+ dígitos)"
+                                value={reauthPin}
+                                onChange={e => setReauthPin(e.target.value)}
+                                className="flex-1 px-3 py-2 bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 rounded-lg text-xs text-slate-900 dark:text-white tracking-widest"
+                              />
+                              <button
+                                type="button"
+                                disabled={busyId === updateReq.id || reauthPin.trim().length < 4}
+                                onClick={() =>
+                                  handleProfileRespond(updateReq.id, reauthAction, reauthPin.trim())
+                                }
+                                className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold"
+                              >
+                                Confirmar
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            disabled={busyId === updateReq.id}
+                            onClick={() => handleProfileRespond(updateReq.id, 'reject')}
+                            className="min-h-[36px] px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-700 dark:text-slate-300 hover:text-rose-600 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold transition-colors"
+                          >
+                            Recusar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === updateReq.id}
+                            onClick={() => handleProfileRespond(updateReq.id, 'accept')}
+                            className="min-h-[36px] px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-colors"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>
+                              {busyId === updateReq.id ? 'Aplicando...' : 'Aplicar no Meu Cadastro'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex justify-end">
+                        <span
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+                            updateReq.status === 'accepted'
+                              ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {updateReq.status === 'accepted'
+                            ? 'Aplicada no seu cadastro'
+                            : 'Solicitação recusada'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {n.type === 'phone_change_request' && phoneChangeReq && (() => {
+                  const myApproval = phoneChangeReq.approvals.find(
+                    a => a.phone === currentUser.phone
+                  );
+                  const canRespond =
+                    phoneChangeReq.status === 'pending' &&
+                    myApproval?.status === 'pending' &&
+                    Boolean(onRespondPhoneChange);
+
+                  return (
+                    <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700/60 space-y-3">
+                      <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                        <div className="flex items-center gap-2 font-semibold text-blue-700 dark:text-blue-300">
+                          <Phone className="w-4 h-4" />
+                          <span>Atualização de telefone vinculada às contas:</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 line-through">
+                            {phoneChangeReq.oldPhone}
+                          </span>
+                          <span className="text-slate-400">→</span>
+                          <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-bold">
+                            {phoneChangeReq.newPhone}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {phoneChangeReq.approvals.map(a => (
+                            <span
+                              key={a.phone}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                                a.status === 'accepted'
+                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  : a.status === 'rejected'
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                    : 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                              }`}
+                            >
+                              {getUserName(a.phone)}:{' '}
+                              {a.status === 'accepted'
+                                ? 'Aceitou'
+                                : a.status === 'rejected'
+                                  ? 'Recusou'
+                                  : 'Aguardando'}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      {canRespond ? (
+                        <div className="space-y-2">
+                          {reauthRequestId === phoneChangeReq.id && (
+                            <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2">
+                              <label className="block text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                                Confirme seu PIN para autorizar a atualização das contas:
+                              </label>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="password"
+                                  maxLength={8}
+                                  placeholder="PIN (4+ dígitos)"
+                                  value={reauthPin}
+                                  onChange={e => setReauthPin(e.target.value)}
+                                  className="flex-1 px-3 py-2 bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 rounded-lg text-xs text-slate-900 dark:text-white tracking-widest"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={busyId === phoneChangeReq.id || reauthPin.trim().length < 4}
+                                  onClick={() =>
+                                    handlePhoneChangeRespond(
+                                      phoneChangeReq.id,
+                                      reauthAction,
+                                      reauthPin.trim()
+                                    )
+                                  }
+                                  className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold"
+                                >
+                                  Confirmar
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={busyId === phoneChangeReq.id}
+                              onClick={() => handlePhoneChangeRespond(phoneChangeReq.id, 'reject')}
+                              className="min-h-[36px] px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-700 dark:text-slate-300 hover:text-rose-600 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold transition-colors"
+                            >
+                              Recusar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === phoneChangeReq.id}
+                              onClick={() => handlePhoneChangeRespond(phoneChangeReq.id, 'accept')}
+                              className="min-h-[36px] px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-colors"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>
+                                {busyId === phoneChangeReq.id
+                                  ? 'Atualizando...'
+                                  : 'Aceitar e Atualizar Contas'}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex justify-end">
+                          <span
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+                              phoneChangeReq.status === 'completed'
+                                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                : phoneChangeReq.status === 'rejected'
+                                  ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                                  : 'bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                            }`}
+                          >
+                            {phoneChangeReq.status === 'completed'
+                              ? 'Troca concluída e contas atualizadas'
+                              : phoneChangeReq.status === 'rejected'
+                                ? 'Solicitação recusada'
+                                : 'Você aceitou · aguardando os demais envolvidos'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             );
           })}

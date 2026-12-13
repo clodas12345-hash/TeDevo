@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { User } from '../types';
+import { AboutAppModal } from './AboutAppModal';
 import { Phone, Lock, User as UserIcon, ArrowRight, ShieldCheck, RefreshCw, CheckCircle2 } from 'lucide-react';
 
 interface LoginModalProps {
@@ -13,6 +14,7 @@ export function LoginModal({ onLogin }: LoginModalProps) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [showAbout, setShowAbout] = useState(false);
   const [checkingPhone, setCheckingPhone] = useState(false);
   const [existingAccount, setExistingAccount] = useState<{
     exists: boolean;
@@ -95,14 +97,25 @@ export function LoginModal({ onLogin }: LoginModalProps) {
         <div className="absolute top-0 left-0 right-0 h-2 bg-gradient-to-r from-emerald-500 via-teal-500 to-indigo-500" />
         
         <div className="text-center mb-6">
-          <div className="w-16 h-16 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-2xl flex items-center justify-center mx-auto mb-3 shadow-inner">
-            <span className="text-3xl">🤝</span>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowAbout(true)}
+            className="w-24 h-24 bg-white rounded-2xl flex items-center justify-center mx-auto mb-3 shadow-md border border-slate-200 dark:border-slate-700 p-1.5 overflow-hidden hover:scale-105 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            title="Clique para ver para que serve o TeDevo"
+            aria-label="Sobre o aplicativo TeDevo"
+          >
+            <img
+              src="/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png"
+              alt="Logo TeDevo"
+              className="w-full h-full object-contain"
+            />
+          </button>
           <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">TeDevo</h2>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
             Comunidade inteligente de dívidas e contas compartilhadas por telefone. Sem burocracia.
           </p>
         </div>
+        {showAbout && <AboutAppModal onClose={() => setShowAbout(false)} />}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

@@ -11,9 +11,19 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- Agenda (Calendário para lembretes de dívidas e faxina) -->
+    <!-- Agenda e Contatos (Calendário e importação de contatos para dívidas e faxina) -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+
+    <!-- Telefone (Identificação e integração de chamadas/discagem por número) -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_PHONE_NUMBERS" />
+
+    <!-- Localização (Registro e verificação de localização para serviços e acertos) -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
     <!-- Câmera (Comprovantes e fotos de notas) -->
     <uses-permission android:name="android.permission.CAMERA" />

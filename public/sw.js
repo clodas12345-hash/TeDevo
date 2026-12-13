@@ -1,4 +1,6 @@
 // TeDevo Service Worker - Push Notifications & Offline Support
+const APP_LOGO = '/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png';
+
 self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
@@ -9,23 +11,33 @@ self.addEventListener('activate', (event) => {
 
 // Push notification event listener
 self.addEventListener('push', (event) => {
-  let data = { title: 'TeDevo', body: 'Você tem uma nova atualização na sua conta.', icon: '/icon.svg' };
+  let data = {
+    title: 'TeDevo',
+    body: 'Você tem uma nova atualização na sua conta.',
+    icon: APP_LOGO,
+    tag: 'tedevo-notification'
+  };
   try {
     if (event.data) {
-      data = event.data.json();
+      const parsed = event.data.json();
+      data = { ...data, ...parsed };
     }
   } catch (e) {
-    data.body = event.data ? event.data.text() : data.body;
+    if (event.data) {
+      data.body = event.data.text();
+    }
   }
 
   const options = {
     body: data.body,
-    icon: data.icon || '/icon.svg',
-    badge: '/icon.svg',
+    icon: data.icon || APP_LOGO,
+    badge: APP_LOGO,
+    tag: data.tag || 'tedevo-notification',
+    renotify: true,
     vibrate: [100, 50, 100],
     data: {
       dateOfArrival: Date.now(),
-      primaryKey: 1
+      url: data.url || '/'
     },
     actions: [
       { action: 'open', title: 'Abrir TeDevo' },
@@ -41,6 +53,7 @@ self.addEventListener('push', (event) => {
 // Notification click handler
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  if (event.action === 'close') return;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
