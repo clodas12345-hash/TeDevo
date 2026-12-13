@@ -663,36 +663,7 @@ export default function App() {
     setShowAddDebt(true);
   };
 
-  if (IS_NATIVE_APK && apkConnectionError) {
-    return (
-      <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-        <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 p-8 text-center space-y-5">
-          <div className="w-16 h-16 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto">
-            <WifiOff className="w-8 h-8" />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold">Conexão 100% Online Necessária</h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
-              {apkConnectionError}
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={retryingConnection}
-            onClick={async () => {
-              setRetryingConnection(true);
-              await fetchData();
-              setRetryingConnection(false);
-            }}
-            className="w-full py-3.5 px-5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
-          >
-            <RefreshCw className={`w-4 h-4 ${retryingConnection ? 'animate-spin' : ''}`} />
-            <span>{retryingConnection ? 'Conectando...' : 'Tentar Novamente'}</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
+
 
   if (!currentUser) {
     return <LoginModal onLogin={handleLogin} />;

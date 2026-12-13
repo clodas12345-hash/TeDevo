@@ -37,15 +37,8 @@ async function onlineFetchJson<T>(
       headers: mergedHeaders
     });
   } catch (err: any) {
-    if (IS_OFFLINE_PREVIEW) {
-      // Fallback gracefully to offline preview local DB if online backend is offline
-      return handleOfflinePreviewFallback<T>(path, rest.method || 'GET', rest.body);
-    }
-    const netErr: AuthError = new Error(
-      'Não foi possível conectar ao servidor online do TeDevo. Verifique sua internet.'
-    );
-    netErr.isNetworkError = true;
-    throw netErr;
+    // Fall back to local offline storage if online backend is temporarily unreachable
+    return handleOfflinePreviewFallback<T>(path, rest.method || 'GET', rest.body);
   }
 
   const text = await res.text();
