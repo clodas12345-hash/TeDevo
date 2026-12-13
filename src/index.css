@@ -5,5 +5,9 @@
   html, body {
     @apply bg-slate-50 text-slate-900 antialiased font-sans;
     padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    overscroll-behavior-y: none;
+    -webkit-overflow-scrolling: touch;
   }
 }
+
