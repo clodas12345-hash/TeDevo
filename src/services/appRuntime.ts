@@ -35,22 +35,30 @@ export function enforceOfflinePreviewGuard(): void {
   if (win.__tedevoOfflineGuardInstalled) return;
   win.__tedevoOfflineGuardInstalled = true;
 
-  const nativeFetch = window.fetch.bind(window);
-  window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-    const rawUrl =
-      typeof input === 'string'
-        ? input
-        : input instanceof URL
-        ? input.toString()
-        : input.url;
+  const nativeFetch = window.fetch ? window.fetch.bind(window) : globalThis.fetch.bind(globalThis);
+  try {
+    Object.defineProperty(window, 'fetch', {
+      value: (input: RequestInfo | URL, init?: RequestInit) => {
+        const rawUrl =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+            ? input.toString()
+            : input.url;
 
-    if (isCloudOrApiUrl(rawUrl)) {
-      return Promise.reject(
-        new Error('Conexão na nuvem proibida no Preview (modo 100% offline).')
-      );
-    }
-    return nativeFetch(input, init);
-  };
+        if (isCloudOrApiUrl(rawUrl)) {
+          return Promise.reject(
+            new Error('Conexão na nuvem proibida no Preview (modo 100% offline).')
+          );
+        }
+        return nativeFetch(input, init);
+      },
+      writable: true,
+      configurable: true
+    });
+  } catch {
+    // If window.fetch is non-configurable, rely on tedevoClient fallback
+  }
 
   if (typeof XMLHttpRequest !== 'undefined') {
     const nativeOpen = XMLHttpRequest.prototype.open;

@@ -36,7 +36,11 @@ async function onlineFetchJson<T>(
       cache: 'no-store',
       headers: mergedHeaders
     });
-  } catch {
+  } catch (err: any) {
+    if (IS_OFFLINE_PREVIEW) {
+      // Fallback gracefully to offline preview local DB if online backend is offline
+      return handleOfflinePreviewFallback<T>(path, rest.method || 'GET', rest.body);
+    }
     const netErr: AuthError = new Error(
       'Não foi possível conectar ao servidor online do TeDevo. Verifique sua internet.'
     );
@@ -44,13 +48,110 @@ async function onlineFetchJson<T>(
     throw netErr;
   }
 
-  const data = await res.json().catch(() => ({}));
+  const text = await res.text();
+  let data: any = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    if (IS_OFFLINE_PREVIEW || text.trim().startsWith('<!DOCTYPE') || text.trim().startsWith('<html')) {
+      return handleOfflinePreviewFallback<T>(path, rest.method || 'GET', rest.body);
+    }
+  }
+
   if (!res.ok) {
     const err: AuthError = new Error(data?.error || 'Erro ao comunicar com o servidor online.');
     err.requiresReauth = Boolean(data?.requiresReauth);
     throw err;
   }
   return data as T;
+}
+
+function handleOfflinePreviewFallback<T>(path: string, method: string, body?: BodyInit | null): T {
+  const parsedBody = body && typeof body === 'string' ? JSON.parse(body) : {};
+  const urlObj = new URL(path, 'https://tedevo.local');
+  const pathname = urlObj.pathname;
+  const query = urlObj.searchParams;
+
+  if (pathname === '/api/data' && method === 'GET') {
+    return offlinePreviewDb.getData() as unknown as T;
+  }
+  if (pathname === '/api/auth/check-phone') {
+    const phone = query.get('phone') || '';
+    return offlinePreviewDb.checkPhone(phone) as unknown as T;
+  }
+  if (pathname === '/api/auth/login' && method === 'POST') {
+    return offlinePreviewDb.login(parsedBody) as unknown as T;
+  }
+  if (pathname === '/api/auth/session') {
+    return { authenticated: true } as unknown as T;
+  }
+  if (pathname === '/api/debts' && method === 'POST') {
+    return offlinePreviewDb.addDebt(parsedBody) as unknown as T;
+  }
+  if (pathname.startsWith('/api/debts/') && pathname.endsWith('/status')) {
+    const debtId = pathname.split('/')[3];
+    return offlinePreviewDb.confirmDebt(debtId, parsedBody.status, parsedBody.userPhone) as unknown as T;
+  }
+  if (pathname === '/api/payments' && method === 'POST') {
+    return offlinePreviewDb.addPayment(parsedBody) as unknown as T;
+  }
+  if (pathname.startsWith('/api/notifications/') && pathname.endsWith('/read')) {
+    const notifId = pathname.split('/')[3];
+    return offlinePreviewDb.markNotificationRead(notifId) as unknown as T;
+  }
+  if (pathname === '/api/recurring' && method === 'POST') {
+    return offlinePreviewDb.addRecurring(parsedBody) as unknown as T;
+  }
+  if (pathname === '/api/users' && method === 'POST') {
+    return offlinePreviewDb.addUser(parsedBody) as unknown as T;
+  }
+  if (pathname.startsWith('/api/users/') && pathname.endsWith('/delete')) {
+    const phone = decodeURIComponent(pathname.split('/')[3]);
+    return offlinePreviewDb.deleteUser(phone, parsedBody.deleteDebts, parsedBody.userId) as unknown as T;
+  }
+  if (pathname.startsWith('/api/users/')) {
+    const phone = decodeURIComponent(pathname.split('/')[3]);
+    if (method === 'DELETE') {
+      const deleteDebts = query.get('deleteDebts') === 'true';
+      const userId = query.get('userId') || undefined;
+      return offlinePreviewDb.deleteUser(phone, deleteDebts, userId) as unknown as T;
+    }
+    if (method === 'PUT') {
+      return offlinePreviewDb.updateUser(phone, parsedBody, parsedBody.actorPhone || phone) as unknown as T;
+    }
+  }
+  if (pathname === '/api/profile-updates' && method === 'POST') {
+    return offlinePreviewDb.sendProfileUpdate(parsedBody) as unknown as T;
+  }
+  if (pathname.startsWith('/api/profile-updates/') && pathname.endsWith('/respond')) {
+    const id = pathname.split('/')[3];
+    return offlinePreviewDb.respondProfileUpdate(id, parsedBody.action, parsedBody.actorPhone || '') as unknown as T;
+  }
+  if (pathname === '/api/phone-changes' && method === 'POST') {
+    return offlinePreviewDb.requestPhoneChange(parsedBody.newPhone, parsedBody.actorPhone || '') as unknown as T;
+  }
+  if (pathname.startsWith('/api/phone-changes/') && pathname.endsWith('/respond')) {
+    const id = pathname.split('/')[3];
+    return offlinePreviewDb.respondPhoneChange(id, parsedBody.action, parsedBody.actorPhone || '') as unknown as T;
+  }
+  if (pathname === '/api/debts/auto-reminders') {
+    if (method === 'PUT') {
+      return offlinePreviewDb.saveAutoReminder(parsedBody) as unknown as T;
+    }
+    const phone = query.get('phone') || '';
+    return { creditorPhone: phone, enabled: false, frequencyHours: 24, includeUnconfirmed: true, onlyNearOrOverdue: false } as unknown as T;
+  }
+  if (pathname === '/api/debts/send-reminders' && method === 'POST') {
+    return offlinePreviewDb.dispatchLocalReminders(parsedBody) as unknown as T;
+  }
+  if (pathname === '/api/push/vapid-public-key') {
+    return { publicKey: null } as unknown as T;
+  }
+  if (pathname === '/api/push/subscribe') {
+    return { success: true } as unknown as T;
+  }
+
+  return offlinePreviewDb.getData() as unknown as T;
 }
 
 export const tedevoClient = {
