@@ -44,6 +44,19 @@ Todas as 6 permissões solicitadas já estão declaradas e configuradas em `andr
 
 ---
 
+## 🔄 Atualização por Cima da Versão Anterior (Sem Desinstalar)
+
+O projeto está configurado para que **todo novo APK gerado possa ser instalado por cima da versão anterior** no Android, preservando todos os dados, cadastros, configurações e banco local do aplicativo:
+
+1. **`applicationId` fixo (`com.tedevo.app`)**: mantido permanentemente em `capacitor.config.json`, `strings.xml` e `android/app/build.gradle`.
+2. **Mesma chave de assinatura digital (Keystore fixa)**: todos os builds (`release` e `debug`) usam permanentemente `android/app/tedevo-release.keystore` via `android/keystore.properties`.
+3. **`versionCode` e `versionName` automáticos**:
+   - Em compilações locais (`./gradlew assembleRelease` ou `npm run apk:release`), o Gradle incrementa automaticamente `VERSION_CODE` e `VERSION_PATCH` em `android/version.properties`.
+   - No GitHub Actions, o Gradle soma automaticamente `GITHUB_RUN_NUMBER` ao `VERSION_CODE` e ao `VERSION_PATCH` base, garantindo número sempre crescente.
+   - Para alterar a versão principal (`MAJOR.MINOR`), basta atualizar `"version"` no `package.json`.
+
+---
+
 ## 🚀 Como Gerar e Baixar o APK no GitHub
 
 O fluxo automatizado está em `.github/workflows/build-apk.yml`.
@@ -55,6 +68,6 @@ O fluxo automatizado está em `.github/workflows/build-apk.yml`.
    - Configuração do Java JDK 17 e Android SDK.
    - Compilação dos arquivos web com `npm run build`.
    - Sincronização do Capacitor com `npx cap sync android`.
-   - Compilação do APK nativo com `./gradlew assembleDebug`.
-5. Ao concluir, role a página até a seção **Artifacts** e faça o download de **`tedevo-app-debug-apk`**.
-6. Transfira o `.apk` para o seu celular Android e instale normalmente!
+   - Compilação do APK assinado com `./gradlew assembleRelease` e `versionCode` incrementado automaticamente.
+5. Ao concluir, role a página até a seção **Artifacts** e faça o download de **`tedevo-app-apk`** (`app-release.apk`).
+6. Transfira o `.apk` para o celular Android e toque nele — o Android reconhecerá a instalação existente e exibirá a opção **Atualizar**!

@@ -1,14 +1,112 @@
+import groovy.json.JsonSlurper
+
 apply plugin: 'com.android.application'
+
+def versionPropsFile = file('../version.properties')
+def versionProps = new Properties()
+if (versionPropsFile.exists()) {
+    versionPropsFile.withInputStream { stream ->
+        versionProps.load(stream)
+    }
+}
+
+int majorVer = (versionProps.getProperty('VERSION_MAJOR', '1')).toInteger()
+int minorVer = (versionProps.getProperty('VERSION_MINOR', '0')).toInteger()
+int patchVer = (versionProps.getProperty('VERSION_PATCH', '0')).toInteger()
+int currentCode = (versionProps.getProperty('VERSION_CODE', '1')).toInteger()
+
+// Sincroniza MAJOR.MINOR caso a versão em package.json seja elevada manualmente
+def pkgFile = file('../../package.json')
+if (pkgFile.exists()) {
+    try {
+        def pkgJson = new JsonSlurper().parse(pkgFile)
+        def pkgVersion = pkgJson?.version?.toString()
+        if (pkgVersion) {
+            def parts = pkgVersion.split('\\.')
+            if (parts.length >= 2) {
+                int pkgMajor = (parts[0].replaceAll('[^0-9]', '') ?: '1').toInteger()
+                int pkgMinor = (parts[1].replaceAll('[^0-9]', '') ?: '0').toInteger()
+                int pkgPatch = parts.length >= 3 ? (parts[2].replaceAll('[^0-9]', '') ?: '0').toInteger() : 0
+                if (
+                    pkgMajor > majorVer ||
+                    (pkgMajor == majorVer && pkgMinor > minorVer) ||
+                    (pkgMajor == majorVer && pkgMinor == minorVer && pkgPatch > patchVer)
+                ) {
+                    majorVer = pkgMajor
+                    minorVer = pkgMinor
+                    patchVer = pkgPatch
+                }
+            }
+        }
+    } catch (Exception ignored) {
+    }
+}
+
+// Incrementa automaticamente apenas em compilações reais (assemble/bundle/package), ignorando Gradle Sync ou clean
+def requestedTasks = gradle.startParameter.taskNames.collect { it.toLowerCase() }
+boolean isBuildExecution = requestedTasks.any { task ->
+    task.contains('assemble') || task.contains('bundle') || task.contains('package')
+}
+
+def ciRunNumberEnv = System.getenv('GITHUB_RUN_NUMBER') ?: System.getenv('CI_BUILD_NUMBER')
+int effectiveCode = currentCode
+int effectivePatch = patchVer
+
+if (ciRunNumberEnv != null && ciRunNumberEnv.isInteger()) {
+    int runNum = ciRunNumberEnv.toInteger()
+    effectiveCode = currentCode + runNum
+    effectivePatch = patchVer + runNum
+} else if (isBuildExecution) {
+    effectiveCode = currentCode + 1
+    effectivePatch = patchVer + 1
+    versionProps.setProperty('VERSION_MAJOR', majorVer.toString())
+    versionProps.setProperty('VERSION_MINOR', minorVer.toString())
+    versionProps.setProperty('VERSION_PATCH', effectivePatch.toString())
+    versionProps.setProperty('VERSION_CODE', effectiveCode.toString())
+    versionPropsFile.withWriter('UTF-8') { writer ->
+        versionProps.store(writer, 'TeDevo Android Auto-Increment Versioning - DO NOT DECREASE VERSION_CODE')
+    }
+}
+
+def resolvedVersionName = "${majorVer}.${minorVer}.${effectivePatch}"
+
+// Carrega a keystore fixa do aplicativo para garantir a mesma assinatura em todas as compilações
+def keystorePropsFile = file('../keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { stream ->
+        keystoreProps.load(stream)
+    }
+}
+
+def keystoreFilePath = System.getenv('TEDEVO_KEYSTORE_FILE') ?: keystoreProps.getProperty('storeFile', 'tedevo-release.keystore')
+def keystoreType = System.getenv('TEDEVO_KEYSTORE_TYPE') ?: keystoreProps.getProperty('storeType', 'PKCS12')
+def keystorePass = System.getenv('TEDEVO_KEYSTORE_PASSWORD') ?: keystoreProps.getProperty('storePassword', 'tedevo2026release')
+def keystoreAlias = System.getenv('TEDEVO_KEY_ALIAS') ?: keystoreProps.getProperty('keyAlias', 'tedevo-release')
+def keystoreKeyPass = System.getenv('TEDEVO_KEY_PASSWORD') ?: keystoreProps.getProperty('keyPassword', 'tedevo2026release')
 
 android {
     namespace = "com.tedevo.app"
     compileSdk = rootProject.ext.compileSdkVersion
+
+    signingConfigs {
+        tedevo {
+            storeFile file(keystoreFilePath)
+            storeType keystoreType
+            storePassword keystorePass
+            keyAlias keystoreAlias
+            keyPassword keystoreKeyPass
+            enableV1Signing true
+            enableV2Signing true
+        }
+    }
+
     defaultConfig {
         applicationId "com.tedevo.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode effectiveCode
+        versionName resolvedVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -17,7 +115,11 @@ android {
         }
     }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.tedevo
+        }
         release {
+            signingConfig signingConfigs.tedevo
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
@@ -27,8 +129,8 @@ android {
         checkReleaseBuilds false
     }
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_21
-        targetCompatibility JavaVersion.VERSION_21
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
 }
 
