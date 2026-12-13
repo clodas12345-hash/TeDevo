@@ -21,7 +21,8 @@ import {
   Send,
   Lock,
   Share2,
-  RefreshCw
+  RefreshCw,
+  PhoneCall
 } from 'lucide-react';
 
 interface ContactsViewProps {
@@ -121,12 +122,67 @@ export function ContactsView({
   });
   const [permFeedback, setPermFeedback] = useState<string>('');
 
+  // Feedback toast for phone agenda
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    type: 'success' | 'info' | 'error';
+    message: string;
+  } | null>(null);
+
   const stopCameraStream = () => {
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach(track => track.stop());
       mediaStreamRef.current = null;
     }
     setCameraActive(false);
+  };
+
+  const handleOpenPhoneBook = async () => {
+    const navAny = navigator as any;
+    if (navAny.contacts && typeof navAny.contacts.select === 'function') {
+      try {
+        const picked = await navAny.contacts.select(['name', 'tel'], { multiple: false });
+        if (picked && picked.length > 0) {
+          const contact = picked[0];
+          const chosenName = contact.name?.[0] || '';
+          const chosenPhone = (contact.tel?.[0] || '').replace(/\D/g, '');
+
+          // Check if already in list
+          const existing = users.find(u => u.phone.replace(/\D/g, '') === chosenPhone);
+          if (existing) {
+            setFeedbackBanner({
+              type: 'info',
+              message: `${existing.name} (${existing.phone}) já está em sua lista de Pessoas!`
+            });
+            setTimeout(() => setFeedbackBanner(null), 5000);
+            return;
+          }
+
+          // Open add modal prefilled
+          setEditingUser(null);
+          setSuggestTargetUser(null);
+          setFormName(chosenName);
+          setFormPhone(chosenPhone);
+          setFormAvatar('👤');
+          setFormPixKey(chosenPhone);
+          setFormNote('');
+          setNeedsPinReauth(false);
+          setReauthPin('');
+          setSentSuccessMessage('');
+          setCopiedWhatsAppHint(false);
+          setFormError('');
+          setPermFeedback('Contato carregado diretamente da agenda de telefone!');
+          stopCameraStream();
+          setShowUserModal(true);
+          return;
+        }
+      } catch (err: any) {
+        console.log('Contact picker note:', err);
+      }
+    }
+
+    // Fallback if Contact Picker API not available on this browser/platform
+    openAddModal();
+    setPermFeedback('Selecione ou digite o nome e telefone da sua agenda para adicionar.');
   };
 
   useEffect(() => {
@@ -556,17 +612,48 @@ export function ContactsView({
           </p>
         </div>
 
-        {onAddUser && (
+        <div className="flex items-center gap-2.5 w-full sm:w-auto flex-wrap">
           <button
             type="button"
-            onClick={openAddModal}
-            className="min-h-[44px] px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-2 transition-all shadow-md shadow-emerald-600/20 active:scale-95"
+            onClick={handleOpenPhoneBook}
+            className="flex-1 sm:flex-initial min-h-[44px] px-3.5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-all shadow-md shadow-blue-600/20 active:scale-95"
+            title="Abrir agenda de telefone do celular para importar contatos"
           >
-            <UserPlus className="w-4 h-4" />
-            <span>Adicionar Pessoa</span>
+            <Contact className="w-4 h-4" />
+            <span>Agenda de Telefone</span>
           </button>
-        )}
+
+          {onAddUser && (
+            <button
+              type="button"
+              onClick={openAddModal}
+              className="flex-1 sm:flex-initial min-h-[44px] px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-all shadow-md shadow-emerald-600/20 active:scale-95"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Adicionar Pessoa</span>
+            </button>
+          )}
+        </div>
       </div>
+
+      {feedbackBanner && (
+        <div
+          className={`p-3.5 rounded-2xl text-xs sm:text-sm font-medium flex items-center justify-between gap-2 transition-all ${
+            feedbackBanner.type === 'info'
+              ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-200 border border-blue-200 dark:border-blue-800'
+              : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800'
+          }`}
+        >
+          <span>{feedbackBanner.message}</span>
+          <button
+            type="button"
+            onClick={() => setFeedbackBanner(null)}
+            className="p-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {users.map(u => {
@@ -634,9 +721,17 @@ export function ContactsView({
                           </span>
                         )}
                       </h3>
-                      <div className="flex items-center gap-1 text-xs text-slate-400 font-mono mt-0.5">
+                      <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono mt-0.5">
                         <Phone className="w-3.5 h-3.5" />
                         <span>{u.phone}</span>
+                        <a
+                          href={`tel:${u.phone}`}
+                          className="p-1 text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-md transition-colors inline-flex items-center"
+                          title={`Ligar para ${u.name} (${u.phone})`}
+                          aria-label={`Ligar para ${u.name}`}
+                        >
+                          <PhoneCall className="w-3 h-3 text-blue-500" />
+                        </a>
                       </div>
                     </div>
                   </div>
