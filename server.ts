@@ -151,87 +151,11 @@ interface AppData {
 }
 
 const initialData: AppData = {
-  users: [
-    { id: '1', name: 'Clodas', phone: '11999991111', pin: '1234', avatar: '👨🏽' },
-    { id: '2', name: 'Cátia', phone: '11988882222', pin: '1234', avatar: '👩🏼' },
-    { id: '3', name: 'Tatiane', phone: '11977773333', pin: '1234', avatar: '👩🏻' },
-    { id: '4', name: 'Maria (Diarista)', phone: '11966664444', pin: '1234', avatar: '🧹' }
-  ],
-  debts: [
-    {
-      id: 'd1',
-      creatorPhone: '11999991111',
-      creditorPhone: '11988882222',
-      debtorPhone: '11999991111',
-      amount: 150,
-      originalAmount: 150,
-      description: 'Faxina do apartamento quinzenal',
-      category: 'Serviços',
-      date: new Date().toISOString().split('T')[0],
-      dueDate: new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
-      status: 'confirmed'
-    },
-    {
-      id: 'd2',
-      creatorPhone: '11977773333',
-      creditorPhone: '11988882222',
-      debtorPhone: '11977773333',
-      amount: 90,
-      originalAmount: 90,
-      description: 'Almoço de domingo em família',
-      category: 'Alimentação',
-      date: new Date(Date.now() - 3 * 86400000).toISOString().split('T')[0],
-      status: 'confirmed'
-    },
-    {
-      id: 'd3',
-      creatorPhone: '11999991111',
-      creditorPhone: '11999991111',
-      debtorPhone: '11977773333',
-      amount: 45,
-      originalAmount: 45,
-      description: 'Uber compartilhado aeroporto',
-      category: 'Transporte',
-      date: new Date(Date.now() - 1 * 86400000).toISOString().split('T')[0],
-      status: 'pending_confirmation'
-    }
-  ],
-  payments: [
-    {
-      id: 'p1',
-      debtId: 'd1',
-      payerPhone: '11999991111',
-      receiverPhone: '11988882222',
-      amount: 50,
-      date: new Date(Date.now() - 5 * 86400000).toISOString().split('T')[0],
-      note: 'Pagamento parcial da faxina'
-    }
-  ],
-  notifications: [
-    {
-      id: 'n1',
-      recipientPhone: '11977773333',
-      senderPhone: '11999991111',
-      type: 'debt_request',
-      title: 'Nova dívida para confirmar',
-      message: 'Clodas registrou uma dívida de R$ 45,00 (Uber compartilhado aeroporto) com você.',
-      relatedId: 'd3',
-      read: false,
-      createdAt: new Date().toISOString()
-    }
-  ],
-  recurring: [
-    {
-      id: 'r1',
-      title: 'Faxina Quinzenal Apartamento',
-      amount: 150,
-      creatorPhone: '11999991111',
-      targetPhone: '11966664444',
-      frequencyDays: 15,
-      nextDueDate: new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0],
-      description: 'Faxina regular realizada a cada 15 dias, pago em até 30 dias.'
-    }
-  ],
+  users: [],
+  debts: [],
+  payments: [],
+  notifications: [],
+  recurring: [],
   profileUpdates: [],
   phoneChangeRequests: [],
   pushSubscriptions: [],

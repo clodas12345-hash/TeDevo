@@ -4,7 +4,6 @@ export const IS_NATIVE_APK = Capacitor.isNativePlatform();
 export const IS_OFFLINE_PREVIEW = !IS_NATIVE_APK;
 
 export const ONLINE_API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL ||
   'https://ais-pre-jiozl5nvrrw3owvp2iogv6-473118395752.us-west2.run.app'
 ).replace(/\/+$/, '');
 
