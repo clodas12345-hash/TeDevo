@@ -22,6 +22,9 @@ import { NotificationsModal } from './components/NotificationsModal';
 import { PermissionsModal } from './components/PermissionsModal';
 import { TopicDetailModal, KpiTopic } from './components/TopicDetailModal';
 import { AboutAppModal } from './components/AboutAppModal';
+import { IS_NATIVE_APK, IS_OFFLINE_PREVIEW } from './services/appRuntime';
+import { tedevoClient, AuthError } from './services/tedevoClient';
+import { WifiOff, RefreshCw } from 'lucide-react';
 
 const APP_LOGO = '/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png';
 
@@ -35,8 +38,6 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
   }
   return outputArray;
 }
-
-type AuthError = Error & { requiresReauth?: boolean };
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
@@ -57,6 +58,12 @@ export default function App() {
   // In-memory session token (never stored in localStorage)
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [sessionVerified, setSessionVerified] = useState<boolean>(false);
+  const [apkConnectionError, setApkConnectionError] = useState<string | null>(() =>
+    IS_NATIVE_APK && typeof navigator !== 'undefined' && navigator.onLine === false
+      ? 'Sem conexão com a internet. O aplicativo APK funciona 100% online.'
+      : null
+  );
+  const [retryingConnection, setRetryingConnection] = useState(false);
 
   const [users, setUsers] = useState<User[]>([]);
   const [debts, setDebts] = useState<Debt[]>([]);
@@ -199,6 +206,10 @@ export default function App() {
   };
 
   const registerPushSubscription = async (phone: string) => {
+    // No modo Preview 100% offline é proibido conectar na nuvem (/api/push/*)
+    if (IS_OFFLINE_PREVIEW) {
+      return;
+    }
     if (
       !phone ||
       !('serviceWorker' in navigator) ||
@@ -209,9 +220,7 @@ export default function App() {
       return;
     }
     try {
-      const keyRes = await fetch('/api/push/vapid-public-key');
-      if (!keyRes.ok) return;
-      const { publicKey } = await keyRes.json();
+      const publicKey = await tedevoClient.getVapidPublicKey();
       if (!publicKey) return;
 
       const reg = await navigator.serviceWorker.ready;
@@ -224,16 +233,12 @@ export default function App() {
         });
       }
 
-      await fetch('/api/push/subscribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone,
-          subscription: subscription.toJSON ? subscription.toJSON() : subscription
-        })
-      });
+      await tedevoClient.subscribePush(
+        phone,
+        subscription.toJSON ? subscription.toJSON() : subscription
+      );
     } catch {
-      // Push manager unavailable in embedded preview frames; foreground sync remains active
+      // Push manager unavailable; online sync remains active
     }
   };
 
@@ -241,15 +246,15 @@ export default function App() {
     const seq = ++fetchSeqRef.current;
     const startedAtMutationVersion = mutationVersionRef.current;
     try {
-      const res = await fetch('/api/data', {
-        cache: 'no-store',
-        headers: { 'Cache-Control': 'no-cache' }
-      });
-      const data = await res.json();
+      const data = await tedevoClient.getData();
 
       // Ignore stale responses if a newer fetch or mutation occurred while in flight
       if (seq < fetchSeqRef.current || startedAtMutationVersion !== mutationVersionRef.current) {
         return;
+      }
+
+      if (IS_NATIVE_APK) {
+        setApkConnectionError(null);
       }
 
       const incomingUsers: User[] = data.users || [];
@@ -292,19 +297,44 @@ export default function App() {
           myNotifs.forEach(n => seenNotifIdsRef.current!.add(n.id));
         }
       }
-    } catch (err) {
-      console.error('Error fetching data:', err);
+    } catch (err: any) {
+      if (IS_NATIVE_APK && err?.isNetworkError) {
+        setApkConnectionError(
+          err.message || 'Sem conexão com a internet. O APK requer conexão 100% online.'
+        );
+      } else {
+        console.error('Error fetching data:', err);
+      }
     }
   };
 
   useEffect(() => {
     fetchData();
-    // Register Service Worker for push notifications & offline
-    if ('serviceWorker' in navigator) {
+    // Service Worker push only runs in Online APK mode (Preview is 100% offline)
+    if (!IS_OFFLINE_PREVIEW && 'serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(err => {
         console.log('SW registration note:', err);
       });
     }
+  }, []);
+
+  useEffect(() => {
+    if (!IS_NATIVE_APK) return;
+    const handleOffline = () => {
+      setApkConnectionError(
+        'Conexão perdida. O aplicativo TeDevo no APK funciona 100% online.'
+      );
+    };
+    const handleOnline = () => {
+      setApkConnectionError(null);
+      fetchData();
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
   }, []);
 
   useEffect(() => {
@@ -315,6 +345,8 @@ export default function App() {
 
     registerPushSubscription(currentUser.phone);
     fetchData();
+
+    if (IS_OFFLINE_PREVIEW) return;
 
     const intervalId = setInterval(() => {
       fetchData();
@@ -332,11 +364,10 @@ export default function App() {
       setSessionVerified(true);
       return;
     }
-    fetch('/api/auth/session', { headers: { 'X-Requested-With': 'TeDevo' } })
-      .then(res => res.json())
-      .then(info => {
-        const cleanCurrent = currentUser.phone.replace(/\D/g, '');
-        setSessionVerified(Boolean(info.authenticated && info.phone === cleanCurrent));
+    tedevoClient
+      .checkSession(currentUser.phone, authToken)
+      .then(ok => {
+        setSessionVerified(ok);
       })
       .catch(() => {
         setSessionVerified(false);
@@ -355,39 +386,20 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    tedevoClient.logout();
     setAuthToken(null);
     setSessionVerified(false);
     setCurrentUser(null);
     localStorage.removeItem('tedevo_current_user');
   };
 
-  const getAuthHeaders = (tokenOverride?: string | null): Record<string, string> => {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'TeDevo'
-    };
-    const token = tokenOverride ?? authToken;
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
-    return headers;
-  };
-
   const reauthWithPin = async (pin: string): Promise<string | null> => {
     if (!currentUser) throw new Error('Usuário não conectado.');
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'TeDevo' },
-      body: JSON.stringify({
-        phone: currentUser.phone,
-        pin: pin.trim(),
-        name: currentUser.name
-      })
+    const data = await tedevoClient.login({
+      phone: currentUser.phone,
+      pin: pin.trim(),
+      name: currentUser.name
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'PIN incorreto.');
-    }
     const { authToken: newToken, pin: _pin, ...safeUser } = data;
     if (newToken) {
       setAuthToken(newToken);
@@ -401,11 +413,7 @@ export default function App() {
   const handleConfirmDebt = async (debtId: string, status: 'confirmed' | 'rejected') => {
     if (!currentUser) return;
     try {
-      await fetch(`/api/debts/${debtId}/status`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, userPhone: currentUser.phone })
-      });
+      await tedevoClient.confirmDebt(debtId, status, currentUser.phone);
       await fetchData();
     } catch (err) {
       console.error('Error confirming debt:', err);
@@ -414,7 +422,7 @@ export default function App() {
 
   const handleMarkRead = async (notifId: string) => {
     try {
-      await fetch(`/api/notifications/${notifId}/read`, { method: 'POST' });
+      await tedevoClient.markNotificationRead(notifId);
       await fetchData();
     } catch (err) {
       console.error('Error marking notification read:', err);
@@ -435,13 +443,9 @@ export default function App() {
   }) => {
     if (!currentUser) return;
     try {
-      await fetch('/api/recurring', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...item,
-          creatorPhone: currentUser.phone
-        })
+      await tedevoClient.addRecurring({
+        ...item,
+        creatorPhone: currentUser.phone
       });
       await fetchData();
     } catch (err) {
@@ -451,29 +455,7 @@ export default function App() {
 
   const handleDeleteUser = async (phone: string, deleteDebts: boolean = true, userId?: string) => {
     try {
-      const query = new URLSearchParams({
-        deleteDebts: String(deleteDebts),
-        ...(userId ? { userId } : {})
-      }).toString();
-
-      let res = await fetch(`/api/users/${encodeURIComponent(phone)}?${query}`, {
-        method: 'DELETE',
-        cache: 'no-store'
-      });
-
-      if (res.status === 404 || res.status === 405) {
-        res = await fetch(`/api/users/${encodeURIComponent(phone)}/delete`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ deleteDebts, userId })
-        });
-      }
-
-      if (!res.ok) {
-        throw new Error('Falha ao excluir pessoa.');
-      }
-
-      const data = await res.json();
+      const data = await tedevoClient.deleteUser(phone, deleteDebts, userId);
       mutationVersionRef.current += 1;
       if (Array.isArray(data.users)) setUsers(data.users);
       if (Array.isArray(data.debts)) setDebts(data.debts);
@@ -491,15 +473,7 @@ export default function App() {
 
   const handleAddUser = async (user: { name: string; phone: string; avatar?: string; pixKey?: string }) => {
     try {
-      const res = await fetch('/api/users', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(user)
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Falha ao adicionar pessoa.');
-      }
+      await tedevoClient.addUser(user);
       await fetchData();
     } catch (err) {
       console.error('Error adding user:', err);
@@ -517,25 +491,19 @@ export default function App() {
       tokenToUse = await reauthWithPin(pinForReauth);
     }
 
-    const res = await fetch(`/api/users/${encodeURIComponent(phone)}`, {
-      method: 'PUT',
-      headers: getAuthHeaders(tokenToUse),
-      body: JSON.stringify(updates)
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      if (data.requiresReauth) {
+    try {
+      const data = await tedevoClient.updateUser(phone, updates, tokenToUse, currentUser?.phone);
+      if (currentUser && currentUser.phone === data.user.phone) {
+        setCurrentUser(data.user);
+        localStorage.setItem('tedevo_current_user', JSON.stringify(data.user));
+      }
+      await fetchData();
+    } catch (err: any) {
+      if (err?.requiresReauth) {
         setSessionVerified(false);
       }
-      const err: AuthError = new Error(data.error || 'Falha ao atualizar pessoa.');
-      err.requiresReauth = Boolean(data.requiresReauth);
       throw err;
     }
-    if (currentUser && currentUser.phone === data.user.phone) {
-      setCurrentUser(data.user);
-      localStorage.setItem('tedevo_current_user', JSON.stringify(data.user));
-    }
-    await fetchData();
   };
 
   const handleSendProfileUpdate = async (payload: {
@@ -546,18 +514,13 @@ export default function App() {
     note?: string;
   }) => {
     if (!currentUser) throw new Error('Faça login para enviar dados.');
-    const res = await fetch('/api/profile-updates', {
-      method: 'POST',
-      headers: getAuthHeaders(),
-      body: JSON.stringify({
+    await tedevoClient.sendProfileUpdate(
+      {
         ...payload,
         senderPhone: currentUser.phone
-      })
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Falha ao enviar atualização para o membro.');
-    }
+      },
+      authToken
+    );
     await fetchData();
   };
 
@@ -571,25 +534,24 @@ export default function App() {
       tokenToUse = await reauthWithPin(pinForReauth);
     }
 
-    const res = await fetch(`/api/profile-updates/${encodeURIComponent(id)}/respond`, {
-      method: 'POST',
-      headers: getAuthHeaders(tokenToUse),
-      body: JSON.stringify({ action })
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      if (data.requiresReauth) {
+    try {
+      const data = await tedevoClient.respondProfileUpdate(
+        id,
+        action,
+        tokenToUse,
+        currentUser?.phone
+      );
+      if (data.user && currentUser && currentUser.phone === data.user.phone) {
+        setCurrentUser(data.user);
+        localStorage.setItem('tedevo_current_user', JSON.stringify(data.user));
+      }
+      await fetchData();
+    } catch (err: any) {
+      if (err?.requiresReauth) {
         setSessionVerified(false);
       }
-      const err: AuthError = new Error(data.error || 'Falha ao responder atualização.');
-      err.requiresReauth = Boolean(data.requiresReauth);
       throw err;
     }
-    if (data.user && currentUser && currentUser.phone === data.user.phone) {
-      setCurrentUser(data.user);
-      localStorage.setItem('tedevo_current_user', JSON.stringify(data.user));
-    }
-    await fetchData();
   };
 
   const handleRequestPhoneChange = async (newPhone: string, pinForReauth?: string) => {
@@ -598,35 +560,28 @@ export default function App() {
       tokenToUse = await reauthWithPin(pinForReauth);
     }
 
-    const res = await fetch('/api/phone-changes', {
-      method: 'POST',
-      headers: getAuthHeaders(tokenToUse),
-      body: JSON.stringify({ newPhone })
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      if (data.requiresReauth) {
+    try {
+      const data = await tedevoClient.requestPhoneChange(newPhone, tokenToUse, currentUser?.phone);
+      mutationVersionRef.current += 1;
+      if (data.status === 'completed' && data.user) {
+        const { authToken: nextToken, user: updatedUser } = data;
+        if (nextToken) setAuthToken(nextToken);
+        currentUserPhoneRef.current = updatedUser.phone;
+        setSessionVerified(true);
+        setCurrentUser(updatedUser);
+        localStorage.setItem('tedevo_current_user', JSON.stringify(updatedUser));
+      }
+      await fetchData();
+      return {
+        status: data.status as 'pending' | 'completed',
+        phoneChangeRequest: data.phoneChangeRequest as PhoneChangeRequest | undefined
+      };
+    } catch (err: any) {
+      if (err?.requiresReauth) {
         setSessionVerified(false);
       }
-      const err: AuthError = new Error(data.error || 'Falha ao solicitar troca de número.');
-      err.requiresReauth = Boolean(data.requiresReauth);
       throw err;
     }
-
-    mutationVersionRef.current += 1;
-    if (data.status === 'completed' && data.user) {
-      const { authToken: nextToken, user: updatedUser } = data;
-      if (nextToken) setAuthToken(nextToken);
-      currentUserPhoneRef.current = updatedUser.phone;
-      setSessionVerified(true);
-      setCurrentUser(updatedUser);
-      localStorage.setItem('tedevo_current_user', JSON.stringify(updatedUser));
-    }
-    await fetchData();
-    return {
-      status: data.status as 'pending' | 'completed',
-      phoneChangeRequest: data.phoneChangeRequest as PhoneChangeRequest | undefined
-    };
   };
 
   const handleRespondPhoneChange = async (
@@ -639,28 +594,22 @@ export default function App() {
       tokenToUse = await reauthWithPin(pinForReauth);
     }
 
-    const res = await fetch(`/api/phone-changes/${encodeURIComponent(id)}/respond`, {
-      method: 'POST',
-      headers: getAuthHeaders(tokenToUse),
-      body: JSON.stringify({ action })
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      if (data.requiresReauth) {
+    try {
+      await tedevoClient.respondPhoneChange(id, action, tokenToUse, currentUser?.phone);
+      mutationVersionRef.current += 1;
+      await fetchData();
+    } catch (err: any) {
+      if (err?.requiresReauth) {
         setSessionVerified(false);
       }
-      const err: AuthError = new Error(data.error || 'Falha ao responder troca de número.');
-      err.requiresReauth = Boolean(data.requiresReauth);
       throw err;
     }
-    mutationVersionRef.current += 1;
-    await fetchData();
   };
 
   const handleRequestPushPermission = async (): Promise<NotificationPermission | 'unsupported'> => {
     if (typeof Notification === 'undefined') return 'unsupported';
     const perm = await Notification.requestPermission();
-    if (perm === 'granted' && currentUser?.phone) {
+    if (perm === 'granted' && currentUser?.phone && !IS_OFFLINE_PREVIEW) {
       await registerPushSubscription(currentUser.phone);
     }
     return perm;
@@ -674,18 +623,13 @@ export default function App() {
     runImmediately?: boolean;
   }) => {
     if (!currentUser) throw new Error('Faça login para configurar lembretes.');
-    const res = await fetch('/api/debts/auto-reminders', {
-      method: 'PUT',
-      headers: getAuthHeaders(),
-      body: JSON.stringify({
+    const data = await tedevoClient.saveAutoReminder(
+      {
         creditorPhone: currentUser.phone,
         ...payload
-      })
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Erro ao salvar lembretes automáticos.');
-    }
+      },
+      authToken
+    );
     await fetchData();
     return {
       sentCount: Number(data.sentCount) || 0,
@@ -695,19 +639,14 @@ export default function App() {
 
   const handleSendDebtReminders = async (debtId?: string) => {
     if (!currentUser) throw new Error('Faça login para enviar lembretes.');
-    const res = await fetch('/api/debts/send-reminders', {
-      method: 'POST',
-      headers: getAuthHeaders(),
-      body: JSON.stringify({
+    const data = await tedevoClient.sendDebtReminders(
+      {
         creditorPhone: currentUser.phone,
         debtId,
         includeUnconfirmed: true
-      })
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Erro ao enviar lembretes.');
-    }
+      },
+      authToken
+    );
     await fetchData();
     return {
       sentCount: Number(data.sentCount) || 0,
@@ -723,6 +662,37 @@ export default function App() {
     });
     setShowAddDebt(true);
   };
+
+  if (IS_NATIVE_APK && apkConnectionError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+        <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 p-8 text-center space-y-5">
+          <div className="w-16 h-16 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto">
+            <WifiOff className="w-8 h-8" />
+          </div>
+          <div>
+            <h2 className="text-xl font-bold">Conexão 100% Online Necessária</h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
+              {apkConnectionError}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={retryingConnection}
+            onClick={async () => {
+              setRetryingConnection(true);
+              await fetchData();
+              setRetryingConnection(false);
+            }}
+            className="w-full py-3.5 px-5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
+          >
+            <RefreshCw className={`w-4 h-4 ${retryingConnection ? 'animate-spin' : ''}`} />
+            <span>{retryingConnection ? 'Conectando...' : 'Tentar Novamente'}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (!currentUser) {
     return <LoginModal onLogin={handleLogin} />;

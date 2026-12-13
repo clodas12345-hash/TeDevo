@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { User, Debt } from '../types';
 import { copyToClipboard } from './UserAvatar';
+import { tedevoClient } from '../services/tedevoClient';
 import { X, DollarSign, FileText, CheckCircle2, Copy, Check, QrCode } from 'lucide-react';
 
 interface PaymentModalProps {
@@ -45,14 +46,10 @@ export function PaymentModal({ currentUser, users, selectedDebt, onClose, onSucc
       return;
     }
 
-    // Determine receiver and payer
-    // If selectedDebt is present:
-    // If currentUser is debtor, receiver is creditor.
     let receiverPhone = '';
     if (selectedDebt) {
       receiverPhone = selectedDebt.creditorPhone === currentUser.phone ? selectedDebt.debtorPhone : selectedDebt.creditorPhone;
     } else {
-      // Find someone
       receiverPhone = users.find(u => u.phone !== currentUser.phone)?.phone || '';
     }
 
@@ -60,21 +57,13 @@ export function PaymentModal({ currentUser, users, selectedDebt, onClose, onSucc
     setError('');
 
     try {
-      const res = await fetch('/api/payments', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          debtId: debtId || undefined,
-          payerPhone: currentUser.phone,
-          receiverPhone,
-          amount: numAmount,
-          note
-        })
+      await tedevoClient.addPayment({
+        debtId: debtId || undefined,
+        payerPhone: currentUser.phone,
+        receiverPhone,
+        amount: numAmount,
+        note
       });
-
-      if (!res.ok) {
-        throw new Error('Erro ao registrar pagamento');
-      }
 
       onSuccess();
     } catch (err: any) {

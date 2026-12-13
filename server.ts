@@ -565,11 +565,46 @@ function setSessionCookie(req: express.Request, res: express.Response, token: st
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
-// Prevent stale browser/WebView/proxy caching for all API responses
-app.use('/api', (_req, res, next) => {
+const ALLOWED_CAPACITOR_ORIGINS = new Set([
+  'https://localhost',
+  'http://localhost',
+  'capacitor://localhost'
+]);
+
+// Enable CORS for 100% online Capacitor Android APK and prevent stale caching
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin;
+  const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+  let allowOrigin = false;
+  if (origin) {
+    if (ALLOWED_CAPACITOR_ORIGINS.has(origin)) {
+      allowOrigin = true;
+    } else if (host) {
+      try {
+        allowOrigin = new URL(origin).host === host;
+      } catch {
+        allowOrigin = false;
+      }
+    }
+  }
+
+  if (allowOrigin && origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-Requested-With, Cache-Control, Pragma'
+  );
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
+
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
   next();
 });
 

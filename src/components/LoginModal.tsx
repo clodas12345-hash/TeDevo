@@ -1,11 +1,13 @@
 import { useState, useEffect } from 'react';
 import { User } from '../types';
 import { AboutAppModal } from './AboutAppModal';
+import { tedevoClient } from '../services/tedevoClient';
+import { IS_OFFLINE_PREVIEW } from '../services/appRuntime';
 import { Phone, Lock, User as UserIcon, ArrowRight, ShieldCheck, RefreshCw, CheckCircle2 } from 'lucide-react';
 
 interface LoginModalProps {
   users?: User[];
-  onLogin: (user: User) => void;
+  onLogin: (user: User & { authToken?: string }) => void;
 }
 
 export function LoginModal({ onLogin }: LoginModalProps) {
@@ -25,7 +27,7 @@ export function LoginModal({ onLogin }: LoginModalProps) {
     totalReceivable?: number;
   } | null>(null);
 
-  // Auto-detect if phone has an account or pending debts on the server
+  // Auto-detect if phone has an account or pending debts
   useEffect(() => {
     const clean = phone.replace(/\D/g, '');
     if (clean.length < 8) {
@@ -36,8 +38,7 @@ export function LoginModal({ onLogin }: LoginModalProps) {
     const timer = setTimeout(async () => {
       setCheckingPhone(true);
       try {
-        const res = await fetch(`/api/auth/check-phone?phone=${encodeURIComponent(clean)}`);
-        const info = await res.json();
+        const info = await tedevoClient.checkPhone(clean);
         if (info.exists) {
           setExistingAccount(info);
           if (info.name && !name) {
@@ -48,7 +49,7 @@ export function LoginModal({ onLogin }: LoginModalProps) {
         } else {
           setExistingAccount(null);
         }
-      } catch (e) {
+      } catch {
         // quiet error
       } finally {
         setCheckingPhone(false);
@@ -73,18 +74,19 @@ export function LoginModal({ onLogin }: LoginModalProps) {
     setError('');
 
     try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, pin, name: name || existingAccount?.name || 'Usuário' })
+      const data = await tedevoClient.login({
+        phone,
+        pin,
+        name: name || existingAccount?.name || 'Usuário'
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Erro ao autenticar');
-      }
       onLogin(data);
     } catch (err: any) {
-      setError(err.message || 'Erro ao conectar com o servidor.');
+      setError(
+        err.message ||
+          (IS_OFFLINE_PREVIEW
+            ? 'Erro ao autenticar localmente no Preview.'
+            : 'Erro ao conectar com o servidor online.')
+      );
     } finally {
       setLoading(false);
     }
@@ -142,7 +144,7 @@ export function LoginModal({ onLogin }: LoginModalProps) {
               <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
               <div>
                 <strong className="block font-bold text-emerald-800 dark:text-emerald-300">
-                  Conta encontrada no servidor!
+                  {IS_OFFLINE_PREVIEW ? 'Conta encontrada localmente!' : 'Conta encontrada no servidor!'}
                 </strong>
                 <span>
                   Olá, <strong>{existingAccount.name}</strong>! Digite seu PIN para restaurar automaticamente suas contas a pagar e a receber.

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { User } from '../types';
+import { tedevoClient } from '../services/tedevoClient';
 import { X, DollarSign, Calendar, Users, Phone, FileText, CreditCard } from 'lucide-react';
 
 interface AddDebtModalProps {
@@ -61,27 +62,19 @@ export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialVa
       const creditorPhone = role === 'i_am_creditor' ? currentUser.phone : targetPhone;
       const debtorPhone = role === 'i_am_creditor' ? targetPhone : currentUser.phone;
 
-      const res = await fetch('/api/debts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          creatorPhone: currentUser.phone,
-          creditorPhone,
-          debtorPhone,
-          amount: numAmount,
-          description,
-          category,
-          dueDate,
-          sharedPhones: isSplit ? splitPhones : [],
-          isInstallment,
-          installmentsCount: isInstallment ? installmentsCount : 1,
-          installmentFrequency
-        })
+      await tedevoClient.addDebt({
+        creatorPhone: currentUser.phone,
+        creditorPhone,
+        debtorPhone,
+        amount: numAmount,
+        description,
+        category,
+        dueDate,
+        sharedPhones: isSplit ? splitPhones : [],
+        isInstallment,
+        installmentsCount: isInstallment ? installmentsCount : 1,
+        installmentFrequency
       });
-
-      if (!res.ok) {
-        throw new Error('Erro ao registrar dívida');
-      }
 
       onSuccess();
     } catch (err: any) {
