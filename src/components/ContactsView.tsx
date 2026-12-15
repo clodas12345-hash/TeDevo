@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { User, Debt, ProfileUpdateRequest, PhoneChangeRequest } from '../types';
 import { UserAvatar, copyToClipboard } from './UserAvatar';
+import { phonesMatch, normalizePhone } from '../utils/phone';
 import {
   Users,
   Phone,
@@ -144,10 +145,10 @@ export function ContactsView({
         if (picked && picked.length > 0) {
           const contact = picked[0];
           const chosenName = contact.name?.[0] || '';
-          const chosenPhone = (contact.tel?.[0] || '').replace(/\D/g, '');
+          const chosenPhone = normalizePhone(contact.tel?.[0] || '');
 
           // Check if already in list
-          const existing = users.find(u => u.phone.replace(/\D/g, '') === chosenPhone);
+          const existing = users.find(u => phonesMatch(u.phone, chosenPhone));
           if (existing) {
             setFeedbackBanner({
               type: 'info',
@@ -210,7 +211,7 @@ export function ContactsView({
   };
 
   const openEditOwnModal = (user: User) => {
-    if (user.phone !== currentUser.phone) return;
+    if (!phonesMatch(user.phone, currentUser.phone)) return;
     setEditingUser(user);
     setSuggestTargetUser(null);
     setFormName(user.name);
@@ -229,7 +230,7 @@ export function ContactsView({
   };
 
   const openSuggestUpdateModal = (user: User) => {
-    if (user.phone === currentUser.phone) {
+    if (phonesMatch(user.phone, currentUser.phone)) {
       openEditOwnModal(user);
       return;
     }
@@ -377,7 +378,7 @@ export function ContactsView({
             setFormName(contact.name[0]);
           }
           if (contact.tel?.[0] && !formPhone) {
-            setFormPhone(contact.tel[0].replace(/\D/g, ''));
+            setFormPhone(normalizePhone(contact.tel[0]));
           }
           setPermFeedback('Contato importado da agenda com sucesso!');
           return;
@@ -447,12 +448,12 @@ export function ContactsView({
   const handleSubmitPhoneChange = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onRequestPhoneChange) return;
-    const cleanNew = newPhoneInput.replace(/\D/g, '');
+    const cleanNew = normalizePhone(newPhoneInput);
     if (cleanNew.length < 8) {
       setPhoneChangeError('Informe um número válido com DDD (mínimo 8 dígitos).');
       return;
     }
-    if (cleanNew === currentUser.phone.replace(/\D/g, '')) {
+    if (phonesMatch(cleanNew, currentUser.phone)) {
       setPhoneChangeError('O novo número precisa ser diferente do número atual.');
       return;
     }
@@ -555,7 +556,7 @@ export function ContactsView({
       return;
     }
 
-    const cleanPhone = formPhone.replace(/\D/g, '');
+    const cleanPhone = normalizePhone(formPhone);
     if (!editingUser && cleanPhone.length < 8) {
       setFormError('Telefone inválido (mínimo 8 dígitos).');
       return;
@@ -657,14 +658,26 @@ export function ContactsView({
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {users.map(u => {
-          const isMe = u.phone === currentUser.phone;
+          const isMe = phonesMatch(u.phone, currentUser.phone);
 
           const iOweThem = debts
-            .filter(d => d.debtorPhone === currentUser.phone && d.creditorPhone === u.phone && d.status === 'confirmed')
+            .filter(
+              d =>
+                phonesMatch(d.debtorPhone, currentUser.phone) &&
+                phonesMatch(d.creditorPhone, u.phone) &&
+                d.status === 'confirmed' &&
+                d.amount > 0
+            )
             .reduce((acc, d) => acc + d.amount, 0);
 
           const theyOweMe = debts
-            .filter(d => d.debtorPhone === u.phone && d.creditorPhone === currentUser.phone && d.status === 'confirmed')
+            .filter(
+              d =>
+                phonesMatch(d.debtorPhone, u.phone) &&
+                phonesMatch(d.creditorPhone, currentUser.phone) &&
+                d.status === 'confirmed' &&
+                d.amount > 0
+            )
             .reduce((acc, d) => acc + d.amount, 0);
 
           const balanceWithUser = theyOweMe - iOweThem;
@@ -870,7 +883,7 @@ export function ContactsView({
                 <div className="pt-3 border-t border-emerald-100 dark:border-emerald-900/60 space-y-2 mt-1">
                   {(() => {
                     const myPendingUpdates = profileUpdates.filter(
-                      pu => pu.targetPhone === currentUser.phone && pu.status === 'pending'
+                      pu => phonesMatch(pu.targetPhone, currentUser.phone) && pu.status === 'pending'
                     );
                     if (myPendingUpdates.length === 0) return null;
                     return (
@@ -892,7 +905,7 @@ export function ContactsView({
 
                   {(() => {
                     const myPendingPhoneChange = phoneChangeRequests.find(
-                      pc => pc.oldPhone === currentUser.phone && pc.status === 'pending'
+                      pc => phonesMatch(pc.oldPhone, currentUser.phone) && pc.status === 'pending'
                     );
                     if (!myPendingPhoneChange) return null;
                     const accepted = myPendingPhoneChange.approvals.filter(
@@ -1199,7 +1212,7 @@ export function ContactsView({
 
                 {/* Emoji fallback selector */}
                 <div className="flex gap-1.5 overflow-x-auto pt-1 pb-0.5">
-                  {['👤', '👩', '👨', '👧', '👵', '🧹', '💼', '🚗'].map(emoji => (
+                  {['👤', '👩', '👨', '👧', '👵', '💼', '🚗'].map(emoji => (
                     <button
                       type="button"
                       key={emoji}

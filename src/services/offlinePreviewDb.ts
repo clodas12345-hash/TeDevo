@@ -6,8 +6,10 @@ import {
   RecurringItem,
   ProfileUpdateRequest,
   PhoneChangeRequest,
-  AutoReminderConfig
+  AutoReminderConfig,
+  ApkUpdateInfo
 } from '../types';
+import { normalizePhone, isApkUpdateAdmin, ADMIN_APK_UPDATE_PHONE } from '../utils/phone';
 
 const PREVIEW_DB_KEY = 'tedevo_preview_offline_db_v1';
 const PREVIEW_SESSION_KEY = 'tedevo_preview_offline_session_v1';
@@ -25,6 +27,7 @@ export interface AppSnapshot {
   profileUpdates: ProfileUpdateRequest[];
   phoneChangeRequests: PhoneChangeRequest[];
   autoReminderConfigs: AutoReminderConfig[];
+  apkUpdate?: ApkUpdateInfo;
 }
 
 interface OfflineDbState {
@@ -37,6 +40,7 @@ interface OfflineDbState {
   phoneChangeRequests: PhoneChangeRequest[];
   autoReminderConfigs: AutoReminderConfig[];
   reminderHistory: Record<string, string>;
+  apkUpdate?: ApkUpdateInfo;
 }
 
 function createInitialOfflineDb(): OfflineDbState {
@@ -49,12 +53,9 @@ function createInitialOfflineDb(): OfflineDbState {
     profileUpdates: [],
     phoneChangeRequests: [],
     autoReminderConfigs: [],
-    reminderHistory: {}
+    reminderHistory: {},
+    apkUpdate: undefined
   };
-}
-
-function normalizePhone(p: string | undefined): string {
-  return (p || '').replace(/\D/g, '');
 }
 
 function sanitizeUser(u: StoredUser): User {
@@ -84,15 +85,34 @@ function loadOfflineDb(): OfflineDbState {
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
-        users: parsed.users || [],
-        debts: parsed.debts || [],
-        payments: parsed.payments || [],
-        notifications: parsed.notifications || [],
-        recurring: parsed.recurring || [],
+        users: (parsed.users || []).map((u: StoredUser) => ({ ...u, phone: normalizePhone(u.phone) })),
+        debts: (parsed.debts || []).map((d: Debt) => ({
+          ...d,
+          creatorPhone: normalizePhone(d.creatorPhone),
+          creditorPhone: normalizePhone(d.creditorPhone),
+          debtorPhone: normalizePhone(d.debtorPhone),
+          sharedPhones: Array.isArray(d.sharedPhones) ? d.sharedPhones.map(normalizePhone).filter(Boolean) : []
+        })),
+        payments: (parsed.payments || []).map((p: Payment) => ({
+          ...p,
+          payerPhone: normalizePhone(p.payerPhone),
+          receiverPhone: normalizePhone(p.receiverPhone)
+        })),
+        notifications: (parsed.notifications || []).map((n: NotificationItem) => ({
+          ...n,
+          recipientPhone: normalizePhone(n.recipientPhone),
+          senderPhone: normalizePhone(n.senderPhone)
+        })),
+        recurring: (parsed.recurring || []).map((r: RecurringItem) => ({
+          ...r,
+          creatorPhone: normalizePhone(r.creatorPhone),
+          targetPhone: normalizePhone(r.targetPhone)
+        })),
         profileUpdates: parsed.profileUpdates || [],
         phoneChangeRequests: parsed.phoneChangeRequests || [],
         autoReminderConfigs: parsed.autoReminderConfigs || [],
-        reminderHistory: parsed.reminderHistory || {}
+        reminderHistory: parsed.reminderHistory || {},
+        apkUpdate: parsed.apkUpdate || undefined
       };
     }
   } catch {
@@ -238,7 +258,8 @@ export const offlinePreviewDb = {
       recurring: db.recurring,
       profileUpdates: db.profileUpdates,
       phoneChangeRequests: db.phoneChangeRequests,
-      autoReminderConfigs: db.autoReminderConfigs
+      autoReminderConfigs: db.autoReminderConfigs,
+      apkUpdate: db.apkUpdate
     };
   },
 
@@ -354,136 +375,142 @@ export const offlinePreviewDb = {
     installmentFrequency?: 'monthly' | 'biweekly';
   }): Debt {
     const db = loadOfflineDb();
-    const numAmount = Number(payload.amount);
+    const cleanCreator = normalizePhone(payload.creatorPhone);
+    const cleanCreditor = normalizePhone(payload.creditorPhone);
+    const cleanDebtor = normalizePhone(payload.debtorPhone);
+    const cleanSharedRaw = Array.isArray(payload.sharedPhones)
+      ? Array.from(new Set(payload.sharedPhones.map(normalizePhone).filter(Boolean)))
+      : [];
+
+    const splitParticipants =
+      cleanSharedRaw.length > 0
+        ? Array.from(new Set([cleanCreditor, cleanDebtor, ...cleanSharedRaw].filter(Boolean)))
+        : [];
+    const isSplitPlan = splitParticipants.length > 2 || (cleanSharedRaw.length > 1 && splitParticipants.length > 1);
+    const totalAmount = Number(payload.amount);
+
+    const debtTargets: Array<{ debtor: string; shareAmount: number }> = [];
+    if (isSplitPlan) {
+      const otherDebtors = splitParticipants.filter(p => p !== cleanCreditor);
+      const perPerson = Number((totalAmount / splitParticipants.length).toFixed(2));
+      otherDebtors.forEach(p => {
+        debtTargets.push({ debtor: p, shareAmount: perPerson });
+      });
+    } else if (cleanDebtor) {
+      debtTargets.push({ debtor: cleanDebtor, shareAmount: totalAmount });
+    }
+
     const count =
       payload.isInstallment && Number(payload.installmentsCount) > 1
         ? Math.min(Math.max(2, Number(payload.installmentsCount)), 48)
         : 1;
 
-    if (count > 1) {
-      const parentInstallmentId = 'inst_' + Date.now();
-      const baseInstAmount = Math.floor((numAmount / count) * 100) / 100;
-      const remainder = Math.round((numAmount - baseInstAmount * count) * 100) / 100;
-      const baseDate = payload.dueDate
-        ? new Date(payload.dueDate + 'T00:00:00')
-        : new Date(Date.now() + 30 * 86400000);
-      const createdDebts: Debt[] = [];
+    const createdAll: Debt[] = [];
+    const nowIso = new Date().toISOString();
+    const todayStr = nowIso.split('T')[0];
+    const creditorName =
+      db.users.find(u => normalizePhone(u.phone) === cleanCreditor)?.name || 'Alguém';
 
-      for (let i = 1; i <= count; i++) {
-        const instDate = new Date(baseDate);
-        if (payload.installmentFrequency === 'biweekly') {
-          instDate.setDate(instDate.getDate() + (i - 1) * 15);
-        } else {
-          instDate.setMonth(instDate.getMonth() + (i - 1));
+    for (const target of debtTargets) {
+      const debtorKey = target.debtor;
+      const targetAmount = target.shareAmount;
+      const isAutoConfirmed = debtorKey === cleanCreator || cleanCreditor === cleanCreator;
+      const splitSuffix = isSplitPlan ? ` (1/${splitParticipants.length} da divisão)` : '';
+
+      if (count > 1) {
+        const parentInstallmentId = `inst_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+        const baseInstAmount = Math.floor((targetAmount / count) * 100) / 100;
+        const remainder = Math.round((targetAmount - baseInstAmount * count) * 100) / 100;
+        const baseDate = payload.dueDate
+          ? new Date(payload.dueDate + 'T00:00:00')
+          : new Date(Date.now() + 30 * 86400000);
+        const targetDebts: Debt[] = [];
+
+        for (let i = 1; i <= count; i++) {
+          const instDate = new Date(baseDate);
+          if (payload.installmentFrequency === 'biweekly') {
+            instDate.setDate(instDate.getDate() + (i - 1) * 15);
+          } else {
+            instDate.setMonth(instDate.getMonth() + (i - 1));
+          }
+          const instDueDateStr = instDate.toISOString().split('T')[0];
+          const instAmount =
+            i === count ? Number((baseInstAmount + remainder).toFixed(2)) : baseInstAmount;
+
+          const newDebtItem: Debt = {
+            id: `d_${Date.now()}_${i}_${Math.floor(Math.random() * 10000)}`,
+            creatorPhone: cleanCreator,
+            creditorPhone: cleanCreditor,
+            debtorPhone: debtorKey,
+            amount: instAmount,
+            originalAmount: instAmount,
+            description: `${payload.description}${splitSuffix} (${i}/${count})`,
+            category: payload.category || 'Geral',
+            date: todayStr,
+            dueDate: instDueDateStr,
+            status: isAutoConfirmed ? 'confirmed' : 'pending_confirmation',
+            sharedPhones: cleanSharedRaw,
+            installmentNumber: i,
+            totalInstallments: count,
+            parentInstallmentId
+          };
+
+          db.debts.push(newDebtItem);
+          targetDebts.push(newDebtItem);
+          createdAll.push(newDebtItem);
         }
-        const instDueDateStr = instDate.toISOString().split('T')[0];
-        const instAmount =
-          i === count ? Number((baseInstAmount + remainder).toFixed(2)) : baseInstAmount;
 
-        const newDebtItem: Debt = {
-          id: `d_${Date.now()}_${i}_${Math.floor(Math.random() * 1000)}`,
-          creatorPhone: payload.creatorPhone,
-          creditorPhone: payload.creditorPhone,
-          debtorPhone: payload.debtorPhone,
-          amount: instAmount,
-          originalAmount: instAmount,
-          description: `${payload.description} (${i}/${count})`,
-          category: payload.category || 'Geral',
-          date: new Date().toISOString().split('T')[0],
-          dueDate: instDueDateStr,
-          status:
-            payload.debtorPhone === payload.creatorPhone ||
-            payload.creditorPhone === payload.creatorPhone
-              ? 'confirmed'
-              : 'pending_confirmation',
-          sharedPhones: payload.sharedPhones || [],
-          installmentNumber: i,
-          totalInstallments: count,
-          parentInstallmentId
-        };
-
-        db.debts.push(newDebtItem);
-        createdDebts.push(newDebtItem);
-      }
-
-      if (payload.debtorPhone && payload.debtorPhone !== payload.creatorPhone) {
-        const creditorName =
-          db.users.find(u => u.phone === payload.creditorPhone)?.name || 'Alguém';
-        db.notifications.push({
-          id: 'n_' + Date.now() + Math.random(),
-          recipientPhone: payload.debtorPhone,
-          senderPhone: payload.creatorPhone,
-          type: 'debt_request',
-          title: 'Nova Compra Parcelada Registrada',
-          message: `${creditorName} registrou uma conta parcelada em ${count}x de R$ ${(numAmount / count).toFixed(2)} (${payload.description}) com você.`,
-          relatedId: createdDebts[0].id,
-          read: false,
-          createdAt: new Date().toISOString()
-        });
-      }
-
-      saveOfflineDb(db);
-      return createdDebts[0];
-    }
-
-    const newDebt: Debt = {
-      id: 'd_' + Date.now(),
-      creatorPhone: payload.creatorPhone,
-      creditorPhone: payload.creditorPhone,
-      debtorPhone: payload.debtorPhone,
-      amount: numAmount,
-      originalAmount: numAmount,
-      description: payload.description,
-      category: payload.category || 'Geral',
-      date: new Date().toISOString().split('T')[0],
-      dueDate:
-        payload.dueDate || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
-      status:
-        payload.debtorPhone === payload.creatorPhone ||
-        payload.creditorPhone === payload.creatorPhone
-          ? 'confirmed'
-          : 'pending_confirmation',
-      sharedPhones: payload.sharedPhones || []
-    };
-
-    db.debts.push(newDebt);
-
-    if (payload.debtorPhone && payload.debtorPhone !== payload.creatorPhone) {
-      const creditorName =
-        db.users.find(u => u.phone === payload.creditorPhone)?.name || 'Alguém';
-      db.notifications.push({
-        id: 'n_' + Date.now() + Math.random(),
-        recipientPhone: payload.debtorPhone,
-        senderPhone: payload.creatorPhone,
-        type: 'debt_request',
-        title: 'Nova Dívida Registrada',
-        message: `${creditorName} registrou que você deve R$ ${numAmount.toFixed(2)} (${payload.description}).`,
-        relatedId: newDebt.id,
-        read: false,
-        createdAt: new Date().toISOString()
-      });
-    }
-
-    if (Array.isArray(payload.sharedPhones)) {
-      payload.sharedPhones.forEach(p => {
-        if (p !== payload.creatorPhone && p !== payload.debtorPhone) {
-          db.notifications.push({
-            id: 'n_' + Date.now() + Math.random(),
-            recipientPhone: p,
-            senderPhone: payload.creatorPhone,
+        if (debtorKey && debtorKey !== cleanCreator) {
+          db.notifications.unshift({
+            id: `n_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+            recipientPhone: debtorKey,
+            senderPhone: cleanCreator,
             type: 'debt_request',
-            title: 'Conta Compartilhada',
-            message: `Você foi incluído(a) em uma despesa dividida: ${payload.description} (R$ ${numAmount.toFixed(2)}).`,
-            relatedId: newDebt.id,
+            title: 'Nova Compra Parcelada Registrada',
+            message: `${creditorName} registrou uma conta parcelada em ${count}x de R$ ${(targetAmount / count).toFixed(2)} (${payload.description}${splitSuffix}) com você.`,
+            relatedId: targetDebts[0].id,
             read: false,
-            createdAt: new Date().toISOString()
+            createdAt: nowIso
           });
         }
-      });
+      } else {
+        const newDebt: Debt = {
+          id: `d_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+          creatorPhone: cleanCreator,
+          creditorPhone: cleanCreditor,
+          debtorPhone: debtorKey,
+          amount: targetAmount,
+          originalAmount: targetAmount,
+          description: `${payload.description}${splitSuffix}`,
+          category: payload.category || 'Geral',
+          date: todayStr,
+          dueDate:
+            payload.dueDate || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
+          status: isAutoConfirmed ? 'confirmed' : 'pending_confirmation',
+          sharedPhones: cleanSharedRaw
+        };
+
+        db.debts.push(newDebt);
+        createdAll.push(newDebt);
+
+        if (debtorKey && debtorKey !== cleanCreator) {
+          db.notifications.unshift({
+            id: `n_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+            recipientPhone: debtorKey,
+            senderPhone: cleanCreator,
+            type: 'debt_request',
+            title: isSplitPlan ? 'Conta Dividida Registrada' : 'Nova Dívida Registrada',
+            message: `${creditorName} registrou que você deve R$ ${targetAmount.toFixed(2)} (${payload.description}${splitSuffix}).`,
+            relatedId: newDebt.id,
+            read: false,
+            createdAt: nowIso
+          });
+        }
+      }
     }
 
     saveOfflineDb(db);
-    return newDebt;
+    return createdAll[0];
   },
 
   confirmDebt(debtId: string, status: 'confirmed' | 'rejected', userPhone: string): Debt {
@@ -491,12 +518,13 @@ export const offlinePreviewDb = {
     const debt = db.debts.find(d => d.id === debtId);
     if (!debt) throw new Error('Dívida não encontrada.');
 
+    const cleanUser = normalizePhone(userPhone);
     debt.status = status;
-    const userName = db.users.find(u => u.phone === userPhone)?.name || 'Alguém';
+    const userName = db.users.find(u => normalizePhone(u.phone) === cleanUser)?.name || 'Alguém';
     db.notifications.push({
       id: 'n_' + Date.now(),
-      recipientPhone: debt.creatorPhone,
-      senderPhone: userPhone,
+      recipientPhone: normalizePhone(debt.creatorPhone),
+      senderPhone: cleanUser,
       type: status === 'confirmed' ? 'debt_confirmed' : 'rejected',
       title: status === 'confirmed' ? 'Dívida Confirmada! ✅' : 'Dívida Recusada ❌',
       message: `${userName} ${status === 'confirmed' ? 'confirmou' : 'recusou'} a dívida "${debt.description}" (R$ ${debt.amount.toFixed(2)}).`,
@@ -516,12 +544,14 @@ export const offlinePreviewDb = {
     note?: string;
   }) {
     const db = loadOfflineDb();
+    const cleanPayer = normalizePhone(payload.payerPhone);
+    const cleanReceiver = normalizePhone(payload.receiverPhone);
     const paymentAmount = Number(payload.amount);
     const payment: Payment = {
       id: 'p_' + Date.now(),
       debtId: payload.debtId,
-      payerPhone: payload.payerPhone,
-      receiverPhone: payload.receiverPhone,
+      payerPhone: cleanPayer,
+      receiverPhone: cleanReceiver,
       amount: paymentAmount,
       date: new Date().toISOString().split('T')[0],
       note: payload.note || 'Pagamento realizado'
@@ -538,11 +568,11 @@ export const offlinePreviewDb = {
       }
     }
 
-    const payerName = db.users.find(u => u.phone === payload.payerPhone)?.name || 'Alguém';
+    const payerName = db.users.find(u => normalizePhone(u.phone) === cleanPayer)?.name || 'Alguém';
     db.notifications.push({
       id: 'n_' + Date.now(),
-      recipientPhone: payload.receiverPhone,
-      senderPhone: payload.payerPhone,
+      recipientPhone: cleanReceiver,
+      senderPhone: cleanPayer,
       type: 'payment_received',
       title: 'Pagamento Recebido! 💸',
       message: `${payerName} efetuou um pagamento de R$ ${paymentAmount.toFixed(2)} (${payload.note || 'Quitação/Abatimento'}).`,
@@ -579,6 +609,8 @@ export const offlinePreviewDb = {
     role?: 'i_am_debtor' | 'i_am_creditor';
   }) {
     const db = loadOfflineDb();
+    const cleanCreator = normalizePhone(payload.creatorPhone);
+    const cleanTarget = normalizePhone(payload.targetPhone);
     const freq = Math.max(1, Number(payload.frequencyDays) || 15);
     const numAmount = Math.max(0, Number(payload.amount) || 0);
     const baseDate = payload.firstDueDate
@@ -606,8 +638,8 @@ export const offlinePreviewDb = {
         id: 'r_' + Date.now(),
         title: payload.title,
         amount: displayPerInstallment,
-        creatorPhone: payload.creatorPhone,
-        targetPhone: payload.targetPhone,
+        creatorPhone: cleanCreator,
+        targetPhone: cleanTarget,
         frequencyDays: freq,
         nextDueDate: baseDateStr,
         description: payload.description,
@@ -621,9 +653,9 @@ export const offlinePreviewDb = {
 
       const parentInstallmentId = 'rec_inst_' + Date.now();
       const creditorPhone =
-        itemRole === 'i_am_creditor' ? payload.creatorPhone : payload.targetPhone;
+        itemRole === 'i_am_creditor' ? cleanCreator : cleanTarget;
       const debtorPhone =
-        itemRole === 'i_am_creditor' ? payload.targetPhone : payload.creatorPhone;
+        itemRole === 'i_am_creditor' ? cleanTarget : cleanCreator;
 
       for (let i = 1; i <= count; i++) {
         const instDate = new Date(baseDate);
@@ -638,7 +670,7 @@ export const offlinePreviewDb = {
 
         db.debts.push({
           id: `d_${Date.now()}_${i}_${Math.floor(Math.random() * 1000)}`,
-          creatorPhone: payload.creatorPhone,
+          creatorPhone: cleanCreator,
           creditorPhone,
           debtorPhone,
           amount: instAmount,
@@ -655,13 +687,13 @@ export const offlinePreviewDb = {
         });
       }
 
-      if (debtorPhone && debtorPhone !== payload.creatorPhone) {
+      if (debtorPhone && debtorPhone !== cleanCreator) {
         const creditorName =
-          db.users.find(u => u.phone === creditorPhone)?.name || 'Alguém';
+          db.users.find(u => normalizePhone(u.phone) === creditorPhone)?.name || 'Alguém';
         db.notifications.push({
           id: 'n_' + Date.now() + Math.floor(Math.random() * 1000),
           recipientPhone: debtorPhone,
-          senderPhone: payload.creatorPhone,
+          senderPhone: cleanCreator,
           type: 'debt_request',
           title: 'Novo Compromisso Parcelado Agendado',
           message: `${creditorName} agendou "${payload.title}" em ${count}x de R$ ${displayPerInstallment.toFixed(2)} (a cada ${freq} dias).`,
@@ -679,8 +711,8 @@ export const offlinePreviewDb = {
       id: 'r_' + Date.now(),
       title: payload.title,
       amount: numAmount,
-      creatorPhone: payload.creatorPhone,
-      targetPhone: payload.targetPhone,
+      creatorPhone: cleanCreator,
+      targetPhone: cleanTarget,
       frequencyDays: freq,
       nextDueDate: baseDateStr,
       description: payload.description
@@ -1191,5 +1223,67 @@ export const offlinePreviewDb = {
     }
 
     return { sentCount: 0, pushDeliveredCount: 0 };
+  },
+
+  getApkUpdate(): { apkUpdate: ApkUpdateInfo | null } {
+    const db = loadOfflineDb();
+    return { apkUpdate: db.apkUpdate || null };
+  },
+
+  publishApkUpdate(payload: {
+    version: string;
+    message: string;
+    downloadUrl: string;
+    senderPhone: string;
+  }): { success: boolean; apkUpdate: ApkUpdateInfo; notifiedCount: number; pushDeliveredCount: number } {
+    const cleanSender = getPreviewAuthPhone() || normalizePhone(payload.senderPhone);
+    if (!isApkUpdateAdmin(cleanSender)) {
+      throw new Error(
+        'Somente o número autorizado (11 95329-2570) pode publicar atualizações do APK.'
+      );
+    }
+
+    const version = (payload.version || '').trim();
+    const message = (payload.message || '').trim();
+    const downloadUrl = (payload.downloadUrl || '').trim();
+    if (!version || !message || !/^https?:\/\//i.test(downloadUrl)) {
+      throw new Error('Informe versão, mensagem e o link completo (https://...) do APK na nuvem.');
+    }
+
+    const db = loadOfflineDb();
+    const apkUpdate: ApkUpdateInfo = {
+      id: 'apk_' + Date.now(),
+      version,
+      message,
+      downloadUrl,
+      publishedBy: ADMIN_APK_UPDATE_PHONE,
+      publishedAt: new Date().toISOString()
+    };
+    db.apkUpdate = apkUpdate;
+
+    const uniqueRecipients = new Set<string>(
+      db.users.map(u => normalizePhone(u.phone)).filter(Boolean)
+    );
+    const nowIso = new Date().toISOString();
+    let notifiedCount = 0;
+
+    uniqueRecipients.forEach(recipientPhone => {
+      db.notifications.unshift({
+        id: `n_apk_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        recipientPhone,
+        senderPhone: ADMIN_APK_UPDATE_PHONE,
+        type: 'apk_update',
+        title: `🚀 Nova Atualização do TeDevo (v${version})`,
+        message: `${message} Toque para baixar a nova versão na nuvem.`,
+        relatedId: apkUpdate.id,
+        actionUrl: downloadUrl,
+        read: false,
+        createdAt: nowIso
+      });
+      notifiedCount++;
+    });
+
+    saveOfflineDb(db);
+    return { success: true, apkUpdate, notifiedCount, pushDeliveredCount: 0 };
   }
 };

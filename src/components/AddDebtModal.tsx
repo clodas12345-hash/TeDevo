@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { User } from '../types';
 import { tedevoClient } from '../services/tedevoClient';
+import { phonesMatch, normalizePhone } from '../utils/phone';
 import { X, DollarSign, Calendar, Users, Phone, FileText, CreditCard } from 'lucide-react';
 
 interface AddDebtModalProps {
@@ -8,7 +9,7 @@ interface AddDebtModalProps {
   users: User[];
   onClose: () => void;
   onSuccess: () => void;
-  initialValues?: { description?: string; amount?: number; category?: string };
+  initialValues?: { description?: string; amount?: number; category?: string; targetPhone?: string };
 }
 
 export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialValues }: AddDebtModalProps) {
@@ -21,10 +22,10 @@ export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialVa
   
   // Other person's phone
   const [otherPhone, setOtherPhone] = useState('');
-  const [selectedContactPhone, setSelectedContactPhone] = useState('');
+  const [selectedContactPhone, setSelectedContactPhone] = useState(initialValues?.targetPhone || '');
   const [dueDate, setDueDate] = useState(new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0]);
   const [isSplit, setIsSplit] = useState(false);
-  const [splitPhones, setSplitPhones] = useState<string[]>([currentUser.phone]);
+  const [splitPhones, setSplitPhones] = useState<string[]>([normalizePhone(currentUser.phone) || currentUser.phone]);
 
   // Installment (Parcelamento) state
   const [isInstallment, setIsInstallment] = useState(false);
@@ -34,11 +35,25 @@ export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialVa
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const targetPhone = selectedContactPhone || otherPhone;
+  const targetPhone = normalizePhone(selectedContactPhone || otherPhone);
   const numAmount = parseFloat(amount) || 0;
   const installmentAmountPreview = isInstallment && installmentsCount > 0 && numAmount > 0
     ? (numAmount / installmentsCount).toFixed(2)
     : '0.00';
+
+  const effectiveSplitParticipants = Array.from(
+    new Set(
+      [
+        normalizePhone(currentUser.phone),
+        targetPhone,
+        ...splitPhones.map(p => normalizePhone(p))
+      ].filter(Boolean)
+    )
+  );
+  const perSplitPersonPreview =
+    isSplit && effectiveSplitParticipants.length > 1 && numAmount > 0
+      ? (numAmount / effectiveSplitParticipants.length).toFixed(2)
+      : '0.00';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,7 +66,7 @@ export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialVa
       return;
     }
     if (!targetPhone || targetPhone.length < 8) {
-      setError('Informe o número de telefone da outra pessoa.');
+      setError('Informe o número de telefone com DDD da outra pessoa.');
       return;
     }
 
@@ -59,18 +74,19 @@ export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialVa
     setError('');
 
     try {
-      const creditorPhone = role === 'i_am_creditor' ? currentUser.phone : targetPhone;
-      const debtorPhone = role === 'i_am_creditor' ? targetPhone : currentUser.phone;
+      const myPhone = normalizePhone(currentUser.phone) || currentUser.phone;
+      const creditorPhone = role === 'i_am_creditor' ? myPhone : targetPhone;
+      const debtorPhone = role === 'i_am_creditor' ? targetPhone : myPhone;
 
       await tedevoClient.addDebt({
-        creatorPhone: currentUser.phone,
+        creatorPhone: myPhone,
         creditorPhone,
         debtorPhone,
         amount: numAmount,
         description,
         category,
         dueDate,
-        sharedPhones: isSplit ? splitPhones : [],
+        sharedPhones: isSplit ? effectiveSplitParticipants : [],
         isInstallment,
         installmentsCount: isInstallment ? installmentsCount : 1,
         installmentFrequency
@@ -85,8 +101,12 @@ export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialVa
   };
 
   const handleSelectContact = (phone: string) => {
-    setSelectedContactPhone(phone);
+    const clean = normalizePhone(phone) || phone;
+    setSelectedContactPhone(clean);
     setOtherPhone('');
+    if (!splitPhones.some(p => phonesMatch(p, clean))) {
+      setSplitPhones(prev => [...prev, clean]);
+    }
   };
 
   return (
@@ -138,7 +158,7 @@ export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialVa
 
           <div>
             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-              Descrição do que aconteceu (Ex: Faxina, Jantar, Uber...)
+              Descrição do que aconteceu (Ex: Mercado, Jantar, Uber...)
             </label>
             <div className="relative">
               <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 text-slate-400">
@@ -146,7 +166,7 @@ export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialVa
               </span>
               <input
                 type="text"
-                placeholder="Ex: Faxina quinzenal no apartamento"
+                placeholder="Ex: Mercado do fim de semana"
                 value={description}
                 onChange={e => setDescription(e.target.value)}
                 className="w-full pl-10 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -198,13 +218,13 @@ export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialVa
             </label>
             <div className="space-y-2">
               <div className="grid grid-cols-3 gap-2">
-                {users.filter(u => u.phone !== currentUser.phone).map(u => (
+                {users.filter(u => !phonesMatch(u.phone, currentUser.phone)).map(u => (
                   <button
-                    key={u.id}
+                    key={u.id || u.phone}
                     type="button"
                     onClick={() => handleSelectContact(u.phone)}
                     className={`p-2 rounded-xl border text-left text-xs font-medium flex items-center gap-1.5 transition-all ${
-                      selectedContactPhone === u.phone
+                      phonesMatch(selectedContactPhone, u.phone)
                         ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200'
                         : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                     }`}
@@ -223,7 +243,7 @@ export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialVa
                 </span>
                 <input
                   type="text"
-                  placeholder="Ou digite o celular (Ex: 11988882222)"
+                  placeholder="Ou digite o celular com DDD (Ex: 11988882222)"
                   value={otherPhone}
                   onChange={e => {
                     setOtherPhone(e.target.value);
@@ -232,6 +252,11 @@ export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialVa
                   className="w-full pl-10 pr-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
+              {otherPhone.trim().length > 0 && normalizePhone(otherPhone).length > 0 && normalizePhone(otherPhone).length < 10 && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                  Inclua o DDD (ex: 11 + número) para sincronizar corretamente com o aparelho da outra pessoa.
+                </p>
+              )}
             </div>
           </div>
 
@@ -365,29 +390,42 @@ export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialVa
               />
             </div>
             {isSplit && (
-              <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700 space-y-2">
+              <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700 space-y-2.5">
                 <p className="text-[11px] text-slate-500">
-                  Todas as pessoas selecionadas receberão notificação para confirmar a parte delas:
+                  O valor total será dividido igualmente entre os participantes selecionados e cada devedor receberá sua parte:
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  {users.map(u => (
-                    <label key={u.phone} className="flex items-center gap-1.5 text-xs bg-white dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={splitPhones.includes(u.phone)}
-                        onChange={e => {
-                          if (e.target.checked) {
-                            setSplitPhones([...splitPhones, u.phone]);
-                          } else {
-                            setSplitPhones(splitPhones.filter(p => p !== u.phone));
-                          }
-                        }}
-                        className="rounded text-emerald-600"
-                      />
-                      <span>{u.name}</span>
-                    </label>
-                  ))}
+                  {users.map(u => {
+                    const normalized = normalizePhone(u.phone) || u.phone;
+                    const checked = effectiveSplitParticipants.some(p => phonesMatch(p, u.phone));
+                    const isForced =
+                      phonesMatch(u.phone, currentUser.phone) ||
+                      (Boolean(targetPhone) && phonesMatch(u.phone, targetPhone));
+                    return (
+                      <label key={u.phone} className="flex items-center gap-1.5 text-xs bg-white dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={isForced}
+                          onChange={e => {
+                            if (e.target.checked) {
+                              setSplitPhones([...splitPhones, normalized]);
+                            } else {
+                              setSplitPhones(splitPhones.filter(p => !phonesMatch(p, u.phone)));
+                            }
+                          }}
+                          className="rounded text-emerald-600"
+                        />
+                        <span>{u.name}</span>
+                      </label>
+                    );
+                  })}
                 </div>
+                {numAmount > 0 && effectiveSplitParticipants.length > 1 && (
+                  <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-800 dark:text-emerald-200 font-semibold">
+                    Divisão: R$ {numAmount.toFixed(2)} ÷ {effectiveSplitParticipants.length} pessoas = <strong>R$ {perSplitPersonPreview}</strong> para cada participante.
+                  </div>
+                )}
               </div>
             )}
           </div>

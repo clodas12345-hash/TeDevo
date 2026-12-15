@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { User, Debt, AutoReminderConfig } from '../types';
+import { phonesMatch, normalizePhone } from '../utils/phone';
 import {
   Plus,
   CheckCircle,
@@ -92,20 +93,22 @@ export function DebtsView({
   ]);
 
   const getUserName = (phone: string) => {
-    const u = users.find(user => user.phone === phone);
+    const u = users.find(user => phonesMatch(user.phone, phone));
     return u ? `${u.name} (${phone})` : phone;
   };
 
   // Pending receivables owned by currentUser
   const receivablePendingDebts = debts.filter(
     d =>
-      d.creditorPhone === currentUser.phone &&
-      d.debtorPhone !== currentUser.phone &&
+      phonesMatch(d.creditorPhone, currentUser.phone) &&
+      !phonesMatch(d.debtorPhone, currentUser.phone) &&
       d.amount > 0 &&
       d.status !== 'settled' &&
       d.status !== 'rejected'
   );
-  const uniqueDebtorCount = new Set(receivablePendingDebts.map(d => d.debtorPhone)).size;
+  const uniqueDebtorCount = new Set(
+    receivablePendingDebts.map(d => normalizePhone(d.debtorPhone) || d.debtorPhone)
+  ).size;
   const totalReceivablePending = receivablePendingDebts.reduce((acc, d) => acc + d.amount, 0);
 
   const handleEnablePushHere = async () => {
@@ -227,27 +230,30 @@ export function DebtsView({
     }
   };
 
-  const filteredDebts = debts.filter(d => {
-    const involvesMe =
-      d.debtorPhone === currentUser.phone ||
-      d.creditorPhone === currentUser.phone ||
-      d.creatorPhone === currentUser.phone;
-    if (!involvesMe) return false;
+  const filteredDebts = debts
+    .filter(d => {
+      const involvesMe =
+        phonesMatch(d.debtorPhone, currentUser.phone) ||
+        phonesMatch(d.creditorPhone, currentUser.phone) ||
+        phonesMatch(d.creatorPhone, currentUser.phone);
+      if (!involvesMe) return false;
 
-    if (filterStatus === 'pending' && d.status !== 'pending_confirmation') return false;
-    if (filterStatus === 'confirmed' && d.status !== 'confirmed') return false;
-    if (filterStatus === 'settled' && d.status !== 'settled') return false;
+      if (filterStatus === 'pending' && d.status !== 'pending_confirmation') return false;
+      if (filterStatus === 'confirmed' && d.status !== 'confirmed') return false;
+      if (filterStatus === 'settled' && d.status !== 'settled') return false;
 
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase();
-      const descMatch = d.description.toLowerCase().includes(q);
-      const debtorName = getUserName(d.debtorPhone).toLowerCase();
-      const creditorName = getUserName(d.creditorPhone).toLowerCase();
-      if (!descMatch && !debtorName.includes(q) && !creditorName.includes(q)) return false;
-    }
+      if (searchQuery) {
+        const q = searchQuery.toLowerCase();
+        const descMatch = d.description.toLowerCase().includes(q);
+        const debtorName = getUserName(d.debtorPhone).toLowerCase();
+        const creditorName = getUserName(d.creditorPhone).toLowerCase();
+        if (!descMatch && !debtorName.includes(q) && !creditorName.includes(q)) return false;
+      }
 
-    return true;
-  });
+      return true;
+    })
+    .slice()
+    .reverse();
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
@@ -468,7 +474,10 @@ export function DebtsView({
             Todas (
             {
               debts.filter(
-                d => d.debtorPhone === currentUser.phone || d.creditorPhone === currentUser.phone
+                d =>
+                  phonesMatch(d.debtorPhone, currentUser.phone) ||
+                  phonesMatch(d.creditorPhone, currentUser.phone) ||
+                  phonesMatch(d.creatorPhone, currentUser.phone)
               ).length
             }
             )
@@ -522,8 +531,8 @@ export function DebtsView({
       {/* Debts Table / Cards */}
       <div className="space-y-4">
         {filteredDebts.map(debt => {
-          const isDebtor = debt.debtorPhone === currentUser.phone;
-          const isCreditor = debt.creditorPhone === currentUser.phone;
+          const isDebtor = phonesMatch(debt.debtorPhone, currentUser.phone);
+          const isCreditor = phonesMatch(debt.creditorPhone, currentUser.phone);
           const isPending = debt.status === 'pending_confirmation';
           const isSettled = debt.status === 'settled';
           const canSendReminder =
@@ -560,7 +569,7 @@ export function DebtsView({
                     }`}
                   >
                     {debt.category === 'Serviços'
-                      ? '🧹'
+                      ? '🛠️'
                       : debt.category === 'Alimentação'
                         ? '🍽️'
                         : debt.category === 'Transporte'
@@ -723,9 +732,9 @@ export function DebtsView({
                         <button
                           type="button"
                           onClick={() => {
-                            const cleanPhone = debt.debtorPhone.replace(/\D/g, '');
+                            const cleanPhone = normalizePhone(debt.debtorPhone);
                             const msg = encodeURIComponent(
-                              `Olá, ${users.find(u => u.phone === debt.debtorPhone)?.name || 'tudo bem'}! Passando para lembrar da conta "${debt.description}" no valor de R$ ${debt.amount.toFixed(2)}${debt.dueDate ? ` com vencimento em ${debt.dueDate}` : ''} registrada no aplicativo TeDevo. Quando puder realizar o acerto, me avise!`
+                              `Olá, ${users.find(u => phonesMatch(u.phone, debt.debtorPhone))?.name || 'tudo bem'}! Passando para lembrar da conta "${debt.description}" no valor de R$ ${debt.amount.toFixed(2)}${debt.dueDate ? ` com vencimento em ${debt.dueDate}` : ''} registrada no aplicativo TeDevo. Quando puder realizar o acerto, me avise!`
                             );
                             const waUrl = `https://wa.me/55${cleanPhone}?text=${msg}`;
                             window.open(waUrl, '_blank');

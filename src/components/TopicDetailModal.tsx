@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { User, Debt } from '../types';
 import { UserAvatar, copyToClipboard } from './UserAvatar';
+import { phonesMatch, normalizePhone } from '../utils/phone';
 import { ArrowUpRight, ArrowDownLeft, DollarSign, X, ChevronDown, ChevronRight, Plus, Copy, Check } from 'lucide-react';
 
 export type KpiTopic = 'owe' | 'receive' | 'balance';
@@ -62,9 +63,9 @@ export function TopicDetailModal({
   };
 
   const getMemberInfo = (phone: string) => {
-    const found = users.find(u => u.phone === phone);
+    const found = users.find(u => phonesMatch(u.phone, phone));
     return {
-      phone,
+      phone: normalizePhone(phone) || phone,
       name: found ? found.name : phone,
       avatar: found?.avatar || '👤',
       pixKey: found?.pixKey
@@ -72,12 +73,16 @@ export function TopicDetailModal({
   };
 
   const myConfirmedDebts = debts.filter(
-    d => d.debtorPhone === currentUser.phone && d.status === 'confirmed' && d.amount > 0
+    d => phonesMatch(d.debtorPhone, currentUser.phone) && d.status === 'confirmed' && d.amount > 0
   );
   const totalIOwe = myConfirmedDebts.reduce((acc, d) => acc + d.amount, 0);
 
   const othersOweMe = debts.filter(
-    d => d.creditorPhone === currentUser.phone && d.status === 'confirmed' && d.amount > 0 && d.debtorPhone !== currentUser.phone
+    d =>
+      phonesMatch(d.creditorPhone, currentUser.phone) &&
+      d.status === 'confirmed' &&
+      d.amount > 0 &&
+      !phonesMatch(d.debtorPhone, currentUser.phone)
   );
   const totalOwedToMe = othersOweMe.reduce((acc, d) => acc + d.amount, 0);
 
@@ -86,13 +91,14 @@ export function TopicDetailModal({
   // Group "Você Deve" by creditor
   const oweGroupsMap = new Map<string, MemberGroup>();
   myConfirmedDebts.forEach(d => {
-    const existing = oweGroupsMap.get(d.creditorPhone);
+    const key = normalizePhone(d.creditorPhone) || d.creditorPhone;
+    const existing = oweGroupsMap.get(key);
     if (existing) {
       existing.total += d.amount;
       existing.debts.push(d);
     } else {
-      const info = getMemberInfo(d.creditorPhone);
-      oweGroupsMap.set(d.creditorPhone, {
+      const info = getMemberInfo(key);
+      oweGroupsMap.set(key, {
         ...info,
         total: d.amount,
         debts: [d]
@@ -104,13 +110,14 @@ export function TopicDetailModal({
   // Group "Te Devem" by debtor
   const receiveGroupsMap = new Map<string, MemberGroup>();
   othersOweMe.forEach(d => {
-    const existing = receiveGroupsMap.get(d.debtorPhone);
+    const key = normalizePhone(d.debtorPhone) || d.debtorPhone;
+    const existing = receiveGroupsMap.get(key);
     if (existing) {
       existing.total += d.amount;
       existing.debts.push(d);
     } else {
-      const info = getMemberInfo(d.debtorPhone);
-      receiveGroupsMap.set(d.debtorPhone, {
+      const info = getMemberInfo(key);
+      receiveGroupsMap.set(key, {
         ...info,
         total: d.amount,
         debts: [d]
@@ -122,22 +129,26 @@ export function TopicDetailModal({
   // Build "Saldo Líquido Familiar" per member
   const memberPhonesSet = new Set<string>();
   users.forEach(u => {
-    if (u.phone !== currentUser.phone) {
-      memberPhonesSet.add(u.phone);
+    if (!phonesMatch(u.phone, currentUser.phone)) {
+      memberPhonesSet.add(normalizePhone(u.phone) || u.phone);
     }
   });
   myConfirmedDebts.forEach(d => {
-    if (d.creditorPhone !== currentUser.phone) memberPhonesSet.add(d.creditorPhone);
+    if (!phonesMatch(d.creditorPhone, currentUser.phone)) {
+      memberPhonesSet.add(normalizePhone(d.creditorPhone) || d.creditorPhone);
+    }
   });
   othersOweMe.forEach(d => {
-    if (d.debtorPhone !== currentUser.phone) memberPhonesSet.add(d.debtorPhone);
+    if (!phonesMatch(d.debtorPhone, currentUser.phone)) {
+      memberPhonesSet.add(normalizePhone(d.debtorPhone) || d.debtorPhone);
+    }
   });
 
   const memberBalances: MemberBalanceSummary[] = Array.from(memberPhonesSet)
     .map(phone => {
       const info = getMemberInfo(phone);
-      const memberOweMe = othersOweMe.filter(d => d.debtorPhone === phone);
-      const iOweMember = myConfirmedDebts.filter(d => d.creditorPhone === phone);
+      const memberOweMe = othersOweMe.filter(d => phonesMatch(d.debtorPhone, phone));
+      const iOweMember = myConfirmedDebts.filter(d => phonesMatch(d.creditorPhone, phone));
       const theyOweMe = memberOweMe.reduce((acc, d) => acc + d.amount, 0);
       const iOweThem = iOweMember.reduce((acc, d) => acc + d.amount, 0);
       return {
@@ -605,7 +616,7 @@ export function TopicDetailModal({
                         {hasDebts && isExpanded && (
                           <div className="mt-2 pl-13 space-y-2">
                             {member.debts.map(debt => {
-                              const iOwe = debt.debtorPhone === currentUser.phone;
+                              const iOwe = phonesMatch(debt.debtorPhone, currentUser.phone);
                               return (
                                 <div
                                   key={debt.id}

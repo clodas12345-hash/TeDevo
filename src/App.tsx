@@ -8,7 +8,8 @@ import {
   RecurringItem,
   ProfileUpdateRequest,
   PhoneChangeRequest,
-  AutoReminderConfig
+  AutoReminderConfig,
+  ApkUpdateInfo
 } from './types';
 import { LoginModal } from './components/LoginModal';
 import { Navbar } from './components/Navbar';
@@ -23,7 +24,8 @@ import { PermissionsModal } from './components/PermissionsModal';
 import { TopicDetailModal, KpiTopic } from './components/TopicDetailModal';
 import { AboutAppModal } from './components/AboutAppModal';
 import { IS_NATIVE_APK, IS_OFFLINE_PREVIEW } from './services/appRuntime';
-import { tedevoClient, AuthError } from './services/tedevoClient';
+import { tedevoClient, AuthError, SyncStatusInfo } from './services/tedevoClient';
+import { phonesMatch } from './utils/phone';
 import { WifiOff, RefreshCw } from 'lucide-react';
 
 const APP_LOGO = '/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png';
@@ -73,6 +75,9 @@ export default function App() {
   const [profileUpdates, setProfileUpdates] = useState<ProfileUpdateRequest[]>([]);
   const [phoneChangeRequests, setPhoneChangeRequests] = useState<PhoneChangeRequest[]>([]);
   const [autoReminderConfigs, setAutoReminderConfigs] = useState<AutoReminderConfig[]>([]);
+  const [apkUpdate, setApkUpdate] = useState<ApkUpdateInfo | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatusInfo>(() => tedevoClient.getSyncStatus());
+  const [isSyncing, setIsSyncing] = useState(false);
 
   const seenNotifIdsRef = useRef<Set<string> | null>(null);
   const currentUserPhoneRef = useRef<string | null>(currentUser?.phone || null);
@@ -92,7 +97,7 @@ export default function App() {
 
   // Modals state
   const [showAddDebt, setShowAddDebt] = useState(false);
-  const [initialDebtValues, setInitialDebtValues] = useState<{ description?: string; amount?: number; category?: string } | undefined>(undefined);
+  const [initialDebtValues, setInitialDebtValues] = useState<{ description?: string; amount?: number; category?: string; targetPhone?: string } | undefined>(undefined);
   const [showPayment, setShowPayment] = useState(false);
   const [selectedDebtForPayment, setSelectedDebtForPayment] = useState<Debt | null>(null);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -242,9 +247,67 @@ export default function App() {
     }
   };
 
+  const applySnapshot = (data: {
+    users?: User[];
+    debts?: Debt[];
+    payments?: Payment[];
+    notifications?: NotificationItem[];
+    recurring?: RecurringItem[];
+    profileUpdates?: ProfileUpdateRequest[];
+    phoneChangeRequests?: PhoneChangeRequest[];
+    autoReminderConfigs?: AutoReminderConfig[];
+    apkUpdate?: ApkUpdateInfo;
+  }) => {
+    if (IS_NATIVE_APK) {
+      setApkConnectionError(null);
+    }
+
+    const incomingUsers: User[] = data.users || [];
+    const incomingNotifs: NotificationItem[] = data.notifications || [];
+
+    setUsers(incomingUsers);
+    setDebts(data.debts || []);
+    setPayments(data.payments || []);
+    setNotifications(incomingNotifs);
+    setRecurring(data.recurring || []);
+    setProfileUpdates(data.profileUpdates || []);
+    setPhoneChangeRequests(data.phoneChangeRequests || []);
+    setAutoReminderConfigs(data.autoReminderConfigs || []);
+    setApkUpdate(data.apkUpdate || null);
+
+    // Sync currentUser phone/details if migrated after counterparty approval
+    const activeId = currentUserIdRef.current;
+    if (activeId) {
+      const refreshedSelf = incomingUsers.find(u => u.id === activeId);
+      if (refreshedSelf && !phonesMatch(refreshedSelf.phone, currentUserPhoneRef.current)) {
+        currentUserPhoneRef.current = refreshedSelf.phone;
+        setCurrentUser(refreshedSelf);
+        localStorage.setItem('tedevo_current_user', JSON.stringify(refreshedSelf));
+        setSessionVerified(false);
+      }
+    }
+
+    const activePhone = currentUserPhoneRef.current;
+    if (activePhone) {
+      const myNotifs = incomingNotifs.filter(
+        n => phonesMatch(n.recipientPhone, activePhone)
+      );
+      if (seenNotifIdsRef.current === null) {
+        seenNotifIdsRef.current = new Set(myNotifs.map(n => n.id));
+      } else {
+        const unseen = myNotifs.filter(n => !n.read && !seenNotifIdsRef.current!.has(n.id));
+        unseen.slice(0, 3).forEach(n => {
+          showLocalPushNotification(n);
+        });
+        myNotifs.forEach(n => seenNotifIdsRef.current!.add(n.id));
+      }
+    }
+  };
+
   const fetchData = async () => {
     const seq = ++fetchSeqRef.current;
     const startedAtMutationVersion = mutationVersionRef.current;
+    setIsSyncing(true);
     try {
       const data = await tedevoClient.getData();
 
@@ -253,69 +316,70 @@ export default function App() {
         return;
       }
 
-      if (IS_NATIVE_APK) {
-        setApkConnectionError(null);
-      }
-
-      const incomingUsers: User[] = data.users || [];
-      const incomingNotifs: NotificationItem[] = data.notifications || [];
-
-      setUsers(incomingUsers);
-      setDebts(data.debts || []);
-      setPayments(data.payments || []);
-      setNotifications(incomingNotifs);
-      setRecurring(data.recurring || []);
-      setProfileUpdates(data.profileUpdates || []);
-      setPhoneChangeRequests(data.phoneChangeRequests || []);
-      setAutoReminderConfigs(data.autoReminderConfigs || []);
-
-      // Sync currentUser phone/details if migrated after counterparty approval
-      const activeId = currentUserIdRef.current;
-      if (activeId) {
-        const refreshedSelf = incomingUsers.find(u => u.id === activeId);
-        if (refreshedSelf && refreshedSelf.phone !== currentUserPhoneRef.current) {
-          currentUserPhoneRef.current = refreshedSelf.phone;
-          setCurrentUser(refreshedSelf);
-          localStorage.setItem('tedevo_current_user', JSON.stringify(refreshedSelf));
-          setSessionVerified(false);
-        }
-      }
-
-      const activePhone = currentUserPhoneRef.current;
-      if (activePhone) {
-        const cleanActive = activePhone.replace(/\D/g, '');
-        const myNotifs = incomingNotifs.filter(
-          n => n.recipientPhone.replace(/\D/g, '') === cleanActive
-        );
-        if (seenNotifIdsRef.current === null) {
-          seenNotifIdsRef.current = new Set(myNotifs.map(n => n.id));
-        } else {
-          const unseen = myNotifs.filter(n => !n.read && !seenNotifIdsRef.current!.has(n.id));
-          unseen.slice(0, 3).forEach(n => {
-            showLocalPushNotification(n);
-          });
-          myNotifs.forEach(n => seenNotifIdsRef.current!.add(n.id));
-        }
-      }
+      applySnapshot(data);
     } catch (err: any) {
       if (IS_NATIVE_APK && err?.isNetworkError) {
         setApkConnectionError(
-          err.message || 'Sem conexão com a internet. O APK requer conexão 100% online.'
+          err.message || 'Sem conexão com a internet. O aplicativo requer conexão para sincronizar.'
         );
       } else {
         console.error('Error fetching data:', err);
+      }
+    } finally {
+      if (seq === fetchSeqRef.current) {
+        setIsSyncing(false);
       }
     }
   };
 
   useEffect(() => {
+    const unsubscribeSync = tedevoClient.subscribeSyncStatus(setSyncStatus);
+    const unsubscribeData = tedevoClient.subscribeAllData(
+      data => {
+        applySnapshot(data);
+      },
+      err => {
+        console.error('Realtime Firestore sync error:', err);
+      }
+    );
     fetchData();
-    // Service Worker push only runs in Online APK mode (Preview is 100% offline)
+    // Service Worker push only runs in Online mode
     if (!IS_OFFLINE_PREVIEW && 'serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(err => {
         console.log('SW registration note:', err);
       });
     }
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetchData();
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    let appStateHandle: { remove: () => Promise<void> | void } | null = null;
+    if (IS_NATIVE_APK) {
+      CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          fetchData();
+        }
+      })
+        .then(handle => {
+          appStateHandle = handle;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      unsubscribeSync();
+      unsubscribeData();
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      if (appStateHandle) {
+        appStateHandle.remove();
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -354,6 +418,12 @@ export default function App() {
 
     return () => clearInterval(intervalId);
   }, [currentUser?.phone, currentUser?.id]);
+
+  useEffect(() => {
+    if (currentUser?.phone) {
+      fetchData();
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (!currentUser) {
@@ -493,7 +563,7 @@ export default function App() {
 
     try {
       const data = await tedevoClient.updateUser(phone, updates, tokenToUse, currentUser?.phone);
-      if (currentUser && currentUser.phone === data.user.phone) {
+      if (currentUser && phonesMatch(currentUser.phone, data.user.phone)) {
         setCurrentUser(data.user);
         localStorage.setItem('tedevo_current_user', JSON.stringify(data.user));
       }
@@ -541,7 +611,7 @@ export default function App() {
         tokenToUse,
         currentUser?.phone
       );
-      if (data.user && currentUser && currentUser.phone === data.user.phone) {
+      if (data.user && currentUser && phonesMatch(currentUser.phone, data.user.phone)) {
         setCurrentUser(data.user);
         localStorage.setItem('tedevo_current_user', JSON.stringify(data.user));
       }
@@ -654,13 +724,44 @@ export default function App() {
     };
   };
 
-  const handleQuickDiarista = () => {
-    setInitialDebtValues({
-      description: 'Faxina do apartamento quinzenal',
-      amount: 150,
-      category: 'Serviços'
-    });
-    setShowAddDebt(true);
+  const handleManualSync = async () => {
+    await fetchData();
+  };
+
+  const handleCheckCloudApkUpdate = async () => {
+    const res = await tedevoClient.getApkUpdate();
+    setApkUpdate(res.apkUpdate || null);
+    await fetchData();
+    return res.apkUpdate || null;
+  };
+
+  const handlePublishApkUpdate = async (
+    payload: { version: string; message: string; downloadUrl: string },
+    pinForReauth?: string
+  ) => {
+    if (!currentUser) throw new Error('Usuário não conectado.');
+    let tokenToUse = authToken;
+    if (pinForReauth) {
+      tokenToUse = await reauthWithPin(pinForReauth);
+    }
+
+    try {
+      const res = await tedevoClient.publishApkUpdate(
+        {
+          ...payload,
+          senderPhone: currentUser.phone
+        },
+        tokenToUse
+      );
+      setApkUpdate(res.apkUpdate);
+      await fetchData();
+      return res;
+    } catch (err: any) {
+      if (err?.requiresReauth) {
+        setSessionVerified(false);
+      }
+      throw err;
+    }
   };
 
 
@@ -683,6 +784,32 @@ export default function App() {
       />
 
       <main>
+        {apkConnectionError && (
+          <div className="max-w-7xl mx-auto px-3.5 sm:px-6 pt-3">
+            <div className="bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-2xl p-3.5 flex items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2.5 text-rose-800 dark:text-rose-200">
+                <WifiOff className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{apkConnectionError}</span>
+              </div>
+              <button
+                type="button"
+                disabled={retryingConnection}
+                onClick={async () => {
+                  setRetryingConnection(true);
+                  try {
+                    await fetchData();
+                  } finally {
+                    setRetryingConnection(false);
+                  }
+                }}
+                className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-semibold flex items-center gap-1.5 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${retryingConnection ? 'animate-spin' : ''}`} />
+                <span>Tentar novamente</span>
+              </button>
+            </div>
+          </div>
+        )}
         {activeTab === 'dashboard' && (
           <Dashboard
             currentUser={currentUser}
@@ -691,6 +818,13 @@ export default function App() {
             payments={payments}
             profileUpdates={profileUpdates}
             phoneChangeRequests={phoneChangeRequests}
+            syncStatus={syncStatus}
+            isSyncing={isSyncing}
+            apkUpdate={apkUpdate}
+            sessionVerified={sessionVerified}
+            onManualSync={handleManualSync}
+            onCheckApkUpdate={handleCheckCloudApkUpdate}
+            onPublishApkUpdate={handlePublishApkUpdate}
             onOpenAddDebt={() => {
               setInitialDebtValues(undefined);
               setShowAddDebt(true);
@@ -699,7 +833,6 @@ export default function App() {
               setSelectedDebtForPayment(null);
               setShowPayment(true);
             }}
-            onQuickDiarista={handleQuickDiarista}
             onSelectTab={setActiveTab}
             onOpenPermissions={() => setShowPermissions(true)}
             onOpenNotifications={() => setShowNotifications(true)}
@@ -713,7 +846,7 @@ export default function App() {
             users={users}
             debts={debts}
             autoReminderConfig={autoReminderConfigs.find(
-              c => c.creditorPhone.replace(/\D/g, '') === currentUser.phone.replace(/\D/g, '')
+              c => phonesMatch(c.creditorPhone, currentUser.phone)
             )}
             onOpenAddDebt={() => {
               setInitialDebtValues(undefined);
@@ -749,7 +882,7 @@ export default function App() {
             phoneChangeRequests={phoneChangeRequests}
             sessionVerified={sessionVerified}
             onOpenAddDebtWithPerson={phone => {
-              setInitialDebtValues(undefined);
+              setInitialDebtValues({ targetPhone: phone });
               setShowAddDebt(true);
             }}
             onDeleteUser={handleDeleteUser}
@@ -805,6 +938,8 @@ export default function App() {
           profileUpdates={profileUpdates}
           phoneChangeRequests={phoneChangeRequests}
           sessionVerified={sessionVerified}
+          apkUpdate={apkUpdate}
+          onCheckApkUpdate={handleCheckCloudApkUpdate}
           onClose={() => setShowNotifications(false)}
           onMarkRead={handleMarkRead}
           onGoToDebts={() => setActiveTab('debts')}
@@ -823,6 +958,8 @@ export default function App() {
 
       {showAboutApp && (
         <AboutAppModal
+          apkUpdate={apkUpdate}
+          onCheckApkUpdate={handleCheckCloudApkUpdate}
           onClose={() => setShowAboutApp(false)}
         />
       )}

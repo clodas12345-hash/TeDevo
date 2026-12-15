@@ -261,8 +261,8 @@ export function PermissionsModal({
       `UID:tedevo-${Date.now()}@tedevo.app`,
       `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`,
       `DTSTART:${new Date(Date.now() + 15 * 86400000).toISOString().replace(/[-:]/g, '').split('.')[0]}Z`,
-      'SUMMARY:Lembrete TeDevo: Faxina Quinzenal Apartamento (R$ 150)',
-      'DESCRIPTION:Lembrete de pagamento quinzenal da faxina no aplicativo TeDevo.',
+      'SUMMARY:Lembrete TeDevo: Vencimento de Conta Agendada',
+      'DESCRIPTION:Lembrete de vencimento e pagamento registrado no aplicativo TeDevo.',
       'STATUS:CONFIRMED',
       'END:VEVENT',
       'END:VCALENDAR'
@@ -662,7 +662,7 @@ export function PermissionsModal({
               </div>
               <div>
                 <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                  Agenda (Lembretes de Vencimento e Faxina)
+                  Agenda (Lembretes de Vencimento)
                 </h4>
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   Sincroniza datas de cobrança e parcelas no calendário do telefone.

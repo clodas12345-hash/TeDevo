@@ -1,0 +1,259 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny catch-all (Global Safety Net)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdminPhone(phone) {
+      return phone == '11953292570';
+    }
+
+    function isValidPhone(p) {
+      return p is string && p.size() >= 10 && p.size() <= 20 && p.matches('^[0-9]+$');
+    }
+
+    // Entity Validation Helpers
+    function isValidUser(data) {
+      return data.keys().hasAll(['id', 'name', 'phone'])
+        && data.keys().hasOnly(['id', 'name', 'phone', 'pin', 'avatar', 'pixKey', 'createdAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && isValidPhone(data.phone)
+        && (!('pin' in data) || (data.pin is string && data.pin.size() <= 256))
+        && (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 500))
+        && (!('pixKey' in data) || (data.pixKey is string && data.pixKey.size() <= 140))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40));
+    }
+
+    function isValidDebt(data) {
+      return data.keys().hasAll(['id', 'creatorPhone', 'creditorPhone', 'debtorPhone', 'amount', 'description', 'status'])
+        && data.keys().hasOnly([
+          'id', 'creatorPhone', 'creditorPhone', 'debtorPhone', 'amount', 'originalAmount',
+          'description', 'category', 'date', 'dueDate', 'status', 'sharedPhones',
+          'installmentNumber', 'totalInstallments', 'parentInstallmentId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidPhone(data.creatorPhone)
+        && isValidPhone(data.creditorPhone)
+        && isValidPhone(data.debtorPhone)
+        && data.amount is number && data.amount >= 0
+        && (!('originalAmount' in data) || (data.originalAmount is number && data.originalAmount >= 0))
+        && data.description is string && data.description.size() <= 500
+        && (!('category' in data) || (data.category is string && data.category.size() <= 60))
+        && (!('date' in data) || (data.date is string && data.date.size() <= 40))
+        && (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 40))
+        && data.status in ['pending_confirmation', 'confirmed', 'settled', 'rejected']
+        && (!('sharedPhones' in data) || (data.sharedPhones is list && data.sharedPhones.size() <= 30))
+        && (!('installmentNumber' in data) || data.installmentNumber is number)
+        && (!('totalInstallments' in data) || data.totalInstallments is number)
+        && (!('parentInstallmentId' in data) || (data.parentInstallmentId is string && data.parentInstallmentId.size() <= 128))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['id', 'payerPhone', 'receiverPhone', 'amount', 'date'])
+        && data.keys().hasOnly(['id', 'debtId', 'payerPhone', 'receiverPhone', 'amount', 'date', 'note', 'createdAt'])
+        && isValidId(data.id)
+        && (!('debtId' in data) || (data.debtId is string && data.debtId.size() <= 128))
+        && isValidPhone(data.payerPhone)
+        && isValidPhone(data.receiverPhone)
+        && data.amount is number && data.amount > 0
+        && data.date is string && data.date.size() <= 40
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40));
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'recipientPhone', 'senderPhone', 'type', 'title', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'recipientPhone', 'senderPhone', 'type', 'title', 'message', 'relatedId', 'actionUrl', 'read', 'createdAt'])
+        && isValidId(data.id)
+        && isValidPhone(data.recipientPhone)
+        && isValidPhone(data.senderPhone)
+        && data.type in [
+          'debt_request', 'debt_confirmed', 'payment_received', 'payment_reminder',
+          'rejected', 'profile_update_request', 'profile_update_response',
+          'phone_change_request', 'phone_change_response', 'apk_update'
+        ]
+        && data.title is string && data.title.size() <= 200
+        && data.message is string && data.message.size() <= 1000
+        && (!('relatedId' in data) || (data.relatedId is string && data.relatedId.size() <= 128))
+        && (!('actionUrl' in data) || (data.actionUrl is string && data.actionUrl.size() <= 500))
+        && data.read is bool
+        && data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidRecurring(data) {
+      return data.keys().hasAll(['id', 'title', 'amount', 'creatorPhone', 'targetPhone', 'frequencyDays', 'nextDueDate'])
+        && data.keys().hasOnly([
+          'id', 'title', 'amount', 'creatorPhone', 'targetPhone', 'frequencyDays', 'nextDueDate',
+          'description', 'isInstallment', 'totalInstallments', 'installmentTotalAmount', 'role', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() <= 120
+        && data.amount is number && data.amount >= 0
+        && isValidPhone(data.creatorPhone)
+        && isValidPhone(data.targetPhone)
+        && data.frequencyDays is number && data.frequencyDays > 0
+        && data.nextDueDate is string && data.nextDueDate.size() <= 40
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && (!('isInstallment' in data) || data.isInstallment is bool)
+        && (!('totalInstallments' in data) || data.totalInstallments is number)
+        && (!('installmentTotalAmount' in data) || data.installmentTotalAmount is number)
+        && (!('role' in data) || (data.role in ['i_am_debtor', 'i_am_creditor']))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40));
+    }
+
+    function isValidProfileUpdate(data) {
+      return data.keys().hasAll(['id', 'targetPhone', 'senderPhone', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'targetPhone', 'senderPhone', 'proposedName', 'proposedAvatar', 'proposedPixKey', 'note', 'status', 'createdAt', 'respondedAt'])
+        && isValidId(data.id)
+        && isValidPhone(data.targetPhone)
+        && isValidPhone(data.senderPhone)
+        && data.status in ['pending', 'accepted', 'rejected']
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && (!('proposedName' in data) || (data.proposedName is string && data.proposedName.size() <= 100))
+        && (!('proposedAvatar' in data) || (data.proposedAvatar is string && data.proposedAvatar.size() <= 500))
+        && (!('proposedPixKey' in data) || (data.proposedPixKey is string && data.proposedPixKey.size() <= 140))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && (!('respondedAt' in data) || (data.respondedAt is string && data.respondedAt.size() <= 40));
+    }
+
+    function isValidPhoneChange(data) {
+      return data.keys().hasAll(['id', 'userId', 'oldPhone', 'newPhone', 'requesterName', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'oldPhone', 'newPhone', 'requesterName', 'approvals', 'status', 'createdAt', 'completedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && isValidPhone(data.oldPhone)
+        && isValidPhone(data.newPhone)
+        && data.requesterName is string && data.requesterName.size() <= 100
+        && data.status in ['pending', 'completed', 'rejected']
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && (!('approvals' in data) || (data.approvals is list && data.approvals.size() <= 50))
+        && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 40));
+    }
+
+    function isValidApkUpdate(data) {
+      return data.keys().hasAll(['id', 'version', 'message', 'downloadUrl', 'publishedBy', 'publishedAt'])
+        && data.keys().hasOnly(['id', 'version', 'message', 'downloadUrl', 'publishedBy', 'publishedAt'])
+        && isValidId(data.id)
+        && data.version is string && data.version.size() <= 30
+        && data.message is string && data.message.size() <= 1000
+        && data.downloadUrl is string && data.downloadUrl.size() <= 500
+        && isAdminPhone(data.publishedBy)
+        && data.publishedAt is string && data.publishedAt.size() <= 40;
+    }
+
+    function isValidAutoReminder(data) {
+      return data.keys().hasAll(['id', 'creditorPhone', 'enabled', 'frequencyHours'])
+        && data.keys().hasOnly(['id', 'creditorPhone', 'enabled', 'frequencyHours', 'includeUnconfirmed', 'onlyNearOrOverdue', 'lastRunAt', 'lastSentCount'])
+        && isValidId(data.id)
+        && isValidPhone(data.creditorPhone)
+        && data.enabled is bool
+        && data.frequencyHours is number && data.frequencyHours >= 1 && data.frequencyHours <= 720
+        && (!('includeUnconfirmed' in data) || data.includeUnconfirmed is bool)
+        && (!('onlyNearOrOverdue' in data) || data.onlyNearOrOverdue is bool)
+        && (!('lastRunAt' in data) || (data.lastRunAt is string && data.lastRunAt.size() <= 40))
+        && (!('lastSentCount' in data) || data.lastSentCount is number);
+    }
+
+    // MATCH BLOCKS
+
+    match /users/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if true;
+      allow create: if isValidId(userId) && isValidUser(incoming());
+      allow update: if isValidId(userId) && isValidUser(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isValidId(userId);
+    }
+
+    match /debts/{debtId} {
+      allow get: if isValidId(debtId);
+      allow list: if true;
+      allow create: if isValidId(debtId) && isValidDebt(incoming());
+      allow update: if isValidId(debtId) && isValidDebt(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isValidId(debtId);
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId);
+      allow list: if true;
+      allow create: if isValidId(paymentId) && isValidPayment(incoming());
+      allow update: if isValidId(paymentId) && isValidPayment(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isValidId(paymentId);
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId);
+      allow list: if true;
+      allow create: if isValidId(notificationId) && isValidNotification(incoming());
+      allow update: if isValidId(notificationId) && isValidNotification(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isValidId(notificationId);
+    }
+
+    match /recurring/{recurringId} {
+      allow get: if isValidId(recurringId);
+      allow list: if true;
+      allow create: if isValidId(recurringId) && isValidRecurring(incoming());
+      allow update: if isValidId(recurringId) && isValidRecurring(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isValidId(recurringId);
+    }
+
+    match /profileUpdates/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if true;
+      allow create: if isValidId(requestId) && isValidProfileUpdate(incoming());
+      allow update: if isValidId(requestId) && isValidProfileUpdate(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isValidId(requestId);
+    }
+
+    match /phoneChangeRequests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if true;
+      allow create: if isValidId(requestId) && isValidPhoneChange(incoming());
+      allow update: if isValidId(requestId) && isValidPhoneChange(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isValidId(requestId);
+    }
+
+    match /apkUpdates/{updateId} {
+      allow get: if isValidId(updateId);
+      allow list: if true;
+      allow create: if isValidId(updateId) && isValidApkUpdate(incoming());
+      allow update: if isValidId(updateId) && isValidApkUpdate(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isValidId(updateId) && isAdminPhone(existing().publishedBy);
+    }
+
+    match /autoReminderConfigs/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if true;
+      allow create: if isValidId(configId) && isValidAutoReminder(incoming());
+      allow update: if isValidId(configId) && isValidAutoReminder(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isValidId(configId);
+    }
+  }
+}

@@ -66,12 +66,23 @@ interface NotificationItem {
     | 'profile_update_request'
     | 'profile_update_response'
     | 'phone_change_request'
-    | 'phone_change_response';
+    | 'phone_change_response'
+    | 'apk_update';
   title: string;
   message: string;
   relatedId: string;
+  actionUrl?: string;
   read: boolean;
   createdAt: string;
+}
+
+interface ApkUpdateInfo {
+  id: string;
+  version: string;
+  message: string;
+  downloadUrl: string;
+  publishedBy: string;
+  publishedAt: string;
 }
 
 interface PushSubscriptionRecord {
@@ -149,7 +160,10 @@ interface AppData {
   autoReminderConfigs?: AutoReminderConfig[];
   reminderHistory?: Record<string, string>;
   dueDateNotifiedKeys?: string[];
+  apkUpdate?: ApkUpdateInfo;
 }
+
+const ADMIN_APK_UPDATE_PHONE = '11953292570';
 
 const initialData: AppData = {
   users: [],
@@ -161,7 +175,9 @@ const initialData: AppData = {
   phoneChangeRequests: [],
   pushSubscriptions: [],
   autoReminderConfigs: [],
-  reminderHistory: {}
+  reminderHistory: {},
+  dueDateNotifiedKeys: [],
+  apkUpdate: undefined
 };
 
 function loadData(): AppData {
@@ -170,17 +186,39 @@ function loadData(): AppData {
       const raw = fs.readFileSync(DATA_FILE, 'utf-8');
       const parsed = JSON.parse(raw);
       return {
-        users: parsed.users || [],
-        debts: parsed.debts || [],
-        payments: parsed.payments || [],
-        notifications: parsed.notifications || [],
-        recurring: parsed.recurring || [],
+        users: (parsed.users || []).map((u: User) => ({ ...u, phone: normalizePhone(u.phone) })),
+        debts: (parsed.debts || []).map((d: Debt) => ({
+          ...d,
+          creatorPhone: normalizePhone(d.creatorPhone),
+          creditorPhone: normalizePhone(d.creditorPhone),
+          debtorPhone: normalizePhone(d.debtorPhone),
+          sharedPhones: Array.isArray(d.sharedPhones)
+            ? Array.from(new Set(d.sharedPhones.map(normalizePhone).filter(Boolean)))
+            : []
+        })),
+        payments: (parsed.payments || []).map((p: Payment) => ({
+          ...p,
+          payerPhone: normalizePhone(p.payerPhone),
+          receiverPhone: normalizePhone(p.receiverPhone)
+        })),
+        notifications: (parsed.notifications || []).map((n: NotificationItem) => ({
+          ...n,
+          recipientPhone: normalizePhone(n.recipientPhone),
+          senderPhone: normalizePhone(n.senderPhone)
+        })),
+        recurring: (parsed.recurring || []).map((r: RecurringItem) => ({
+          ...r,
+          creatorPhone: normalizePhone(r.creatorPhone),
+          targetPhone: normalizePhone(r.targetPhone)
+        })),
         profileUpdates: parsed.profileUpdates || [],
         phoneChangeRequests: parsed.phoneChangeRequests || [],
         vapidKeys: parsed.vapidKeys,
         pushSubscriptions: parsed.pushSubscriptions || [],
         autoReminderConfigs: parsed.autoReminderConfigs || [],
-        reminderHistory: parsed.reminderHistory || {}
+        reminderHistory: parsed.reminderHistory || {},
+        dueDateNotifiedKeys: parsed.dueDateNotifiedKeys || [],
+        apkUpdate: parsed.apkUpdate || undefined
       };
     } catch {
       return initialData;
@@ -274,14 +312,14 @@ async function dispatchDebtReminders(
   }
 ): Promise<{ sentCount: number; pushDeliveredCount: number; notificationsCreated: NotificationItem[] }> {
   const cleanCreditor = normalizePhone(options.creditorPhone);
-  const creditorUser = data.users.find(u => normalizePhone(u.phone) === cleanCreditor);
+  const creditorUser = data.users.find(u => phonesMatch(u.phone, cleanCreditor));
   const creditorName = creditorUser?.name || 'Um membro';
   const includeUnconfirmed = options.includeUnconfirmed ?? true;
 
   let matchingDebts = data.debts.filter(d => {
     if (options.debtId && d.id !== options.debtId) return false;
-    if (normalizePhone(d.creditorPhone) !== cleanCreditor) return false;
-    if (normalizePhone(d.debtorPhone) === cleanCreditor) return false;
+    if (!phonesMatch(d.creditorPhone, cleanCreditor)) return false;
+    if (phonesMatch(d.debtorPhone, cleanCreditor)) return false;
     if (d.amount <= 0) return false;
     if (d.status === 'settled' || d.status === 'rejected') return false;
     if (!includeUnconfirmed && d.status !== 'confirmed') return false;
@@ -369,9 +407,40 @@ async function dispatchDebtReminders(
   };
 }
 
-function normalizePhone(p: string | undefined): string {
+function normalizePhone(p: string | undefined | null): string {
   if (!p) return '';
-  return p.replace(/\D/g, '');
+  let digits = String(p).replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length >= 14 && digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  if (digits.length >= 12 && digits.startsWith('55')) {
+    digits = digits.slice(2);
+  }
+  if ((digits.length === 13 || digits.length === 14) && digits.startsWith('0')) {
+    digits = digits.slice(3);
+  }
+  if (digits.length >= 11 && digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  if (digits.length >= 12 && digits.startsWith('55')) {
+    digits = digits.slice(2);
+  }
+  return digits;
+}
+
+function phonesMatch(a: string | undefined | null, b: string | undefined | null): boolean {
+  const na = normalizePhone(a);
+  const nb = normalizePhone(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (na.length === 11 && nb.length === 10 && na.slice(0, 2) === nb.slice(0, 2) && na[2] === '9') {
+    return na.slice(3) === nb.slice(2);
+  }
+  if (nb.length === 11 && na.length === 10 && nb.slice(0, 2) === na.slice(0, 2) && nb[2] === '9') {
+    return nb.slice(3) === na.slice(2);
+  }
+  return false;
 }
 
 function sanitizeUser(u: User): Omit<User, 'pin'> {
@@ -493,7 +562,8 @@ function setSessionCookie(req: express.Request, res: express.Response, token: st
 const ALLOWED_CAPACITOR_ORIGINS = new Set([
   'https://localhost',
   'http://localhost',
-  'capacitor://localhost'
+  'capacitor://localhost',
+  'ionic://localhost'
 ]);
 
 // Enable CORS for 100% online Capacitor Android APK and prevent stale caching
@@ -502,7 +572,7 @@ app.use('/api', (req, res, next) => {
   const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
   let allowOrigin = false;
   if (origin) {
-    if (ALLOWED_CAPACITOR_ORIGINS.has(origin)) {
+    if (ALLOWED_CAPACITOR_ORIGINS.has(origin) || /^https?:\/\/localhost(:\d+)?$/i.test(origin)) {
       allowOrigin = true;
     } else if (host) {
       try {
@@ -544,8 +614,92 @@ app.get('/api/data', (req, res) => {
     recurring: data.recurring,
     profileUpdates: data.profileUpdates || [],
     phoneChangeRequests: data.phoneChangeRequests || [],
-    autoReminderConfigs: data.autoReminderConfigs || []
+    autoReminderConfigs: data.autoReminderConfigs || [],
+    apkUpdate: data.apkUpdate || null
   });
+});
+
+// Cloud APK Update Check & Exclusive Admin Broadcast (only 11953292570)
+app.get('/api/apk-update', (req, res) => {
+  const data = loadData();
+  res.json({ apkUpdate: data.apkUpdate || null });
+});
+
+app.post('/api/apk-update', async (req, res) => {
+  const authPhone = getAuthenticatedPhone(req);
+  if (!authPhone) {
+    return res.status(401).json({
+      error: 'Confirme seu PIN para publicar uma atualização do APK para todos os membros.',
+      requiresReauth: true
+    });
+  }
+  if (authPhone !== ADMIN_APK_UPDATE_PHONE) {
+    return res.status(403).json({
+      error: 'Acesso exclusivo: somente o número 11 95329-2570 pode notificar atualizações do APK.'
+    });
+  }
+
+  const version = typeof req.body?.version === 'string' ? req.body.version.trim() : '';
+  const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  const downloadUrl = typeof req.body?.downloadUrl === 'string' ? req.body.downloadUrl.trim() : '';
+
+  if (!version) {
+    return res.status(400).json({ error: 'Informe a versão da atualização (ex: 1.2.0).' });
+  }
+  if (!message) {
+    return res.status(400).json({ error: 'Informe uma mensagem sobre a atualização.' });
+  }
+  if (!/^https?:\/\/[^\s<>"]+$/i.test(downloadUrl)) {
+    return res.status(400).json({ error: 'Informe um link válido na nuvem (https://...) para baixar o APK.' });
+  }
+
+  const data = loadData();
+  const apkUpdate: ApkUpdateInfo = {
+    id: 'apk_' + Date.now(),
+    version,
+    message,
+    downloadUrl,
+    publishedBy: ADMIN_APK_UPDATE_PHONE,
+    publishedAt: new Date().toISOString()
+  };
+  data.apkUpdate = apkUpdate;
+
+  const uniqueRecipients = new Set<string>(
+    data.users.map(u => normalizePhone(u.phone)).filter(Boolean)
+  );
+  const nowIso = new Date().toISOString();
+  const title = `🚀 Nova Atualização do TeDevo (v${version})`;
+  const body = `${message} Toque para baixar a nova versão na nuvem.`;
+
+  let notifiedCount = 0;
+  let pushDeliveredCount = 0;
+
+  for (const recipientPhone of uniqueRecipients) {
+    data.notifications.unshift({
+      id: `n_apk_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+      recipientPhone,
+      senderPhone: ADMIN_APK_UPDATE_PHONE,
+      type: 'apk_update',
+      title,
+      message: body,
+      relatedId: apkUpdate.id,
+      actionUrl: downloadUrl,
+      read: false,
+      createdAt: nowIso
+    });
+    notifiedCount++;
+
+    const delivered = await sendWebPushToPhone(data, recipientPhone, {
+      title,
+      body,
+      tag: `tedevo-apk-${apkUpdate.id}`,
+      url: downloadUrl
+    });
+    pushDeliveredCount += delivered;
+  }
+
+  saveData(data);
+  res.json({ success: true, apkUpdate, notifiedCount, pushDeliveredCount });
 });
 
 // Web Push VAPID public key
@@ -709,11 +863,11 @@ app.get('/api/auth/check-phone', (req, res) => {
   const data = loadData();
   const clean = normalizePhone(phone);
   
-  const user = data.users.find(u => normalizePhone(u.phone) === clean);
+  const user = data.users.find(u => phonesMatch(u.phone, clean));
   
   // Calculate debts already linked to this phone (even before they installed or after reinstall)
-  const debtsOwed = data.debts.filter(d => normalizePhone(d.debtorPhone) === clean && d.status !== 'settled');
-  const debtsToReceive = data.debts.filter(d => normalizePhone(d.creditorPhone) === clean && normalizePhone(d.debtorPhone) !== clean && d.status !== 'settled');
+  const debtsOwed = data.debts.filter(d => phonesMatch(d.debtorPhone, clean) && d.status !== 'settled' && d.status !== 'rejected');
+  const debtsToReceive = data.debts.filter(d => phonesMatch(d.creditorPhone, clean) && !phonesMatch(d.debtorPhone, clean) && d.status !== 'settled' && d.status !== 'rejected');
 
   const totalOwed = debtsOwed.reduce((acc, d) => acc + d.amount, 0);
   const totalReceivable = debtsToReceive.reduce((acc, d) => acc + d.amount, 0);
@@ -756,7 +910,7 @@ app.post('/api/auth/login', (req, res) => {
     return res.status(400).json({ error: 'Informe um PIN com pelo menos 4 dígitos.' });
   }
   
-  let user = data.users.find(u => normalizePhone(u.phone) === clean);
+  let user = data.users.find(u => phonesMatch(u.phone, clean));
   if (!user) {
     // Register new user on first access
     user = {
@@ -1446,8 +1600,8 @@ app.post('/api/phone-changes/:id/respond', async (req, res) => {
   res.json({ success: true, phoneChangeRequest: pcReq, migrated: false });
 });
 
-// Add Debt (single or installment / parcelada)
-app.post('/api/debts', (req, res) => {
+// Add Debt (single, split, or installment / parcelada)
+app.post('/api/debts', async (req, res) => {
   const {
     creatorPhone,
     creditorPhone,
@@ -1463,124 +1617,155 @@ app.post('/api/debts', (req, res) => {
   } = req.body;
   const data = loadData();
 
-  const numAmount = Number(amount);
+  const cleanCreator = normalizePhone(creatorPhone);
+  const cleanCreditor = normalizePhone(creditorPhone);
+  const cleanDebtor = normalizePhone(debtorPhone);
+  const cleanSharedRaw = Array.isArray(sharedPhones)
+    ? Array.from(new Set(sharedPhones.map((p: string) => normalizePhone(p)).filter(Boolean)))
+    : [];
+
+  // Build split participants when multi-person split is requested
+  const splitParticipants =
+    cleanSharedRaw.length > 0
+      ? Array.from(new Set([cleanCreditor, cleanDebtor, ...cleanSharedRaw].filter(Boolean)))
+      : [];
+  const isSplitPlan = splitParticipants.length > 2 || (cleanSharedRaw.length > 1 && splitParticipants.length > 1);
+  const totalAmount = Number(amount);
+
+  // Determine debtor targets and amounts
+  const debtTargets: Array<{ debtor: string; shareAmount: number }> = [];
+  if (isSplitPlan) {
+    const otherDebtors = splitParticipants.filter(p => !phonesMatch(p, cleanCreditor));
+    const perPerson = Number((totalAmount / splitParticipants.length).toFixed(2));
+    otherDebtors.forEach(p => {
+      debtTargets.push({ debtor: p, shareAmount: perPerson });
+    });
+  } else if (cleanDebtor) {
+    debtTargets.push({ debtor: cleanDebtor, shareAmount: totalAmount });
+  }
+
   const count = isInstallment && Number(installmentsCount) > 1
     ? Math.min(Math.max(2, Number(installmentsCount)), 48)
     : 1;
 
-  if (count > 1) {
-    const parentInstallmentId = 'inst_' + Date.now();
-    const baseInstAmount = Math.floor((numAmount / count) * 100) / 100;
-    const remainder = Math.round((numAmount - baseInstAmount * count) * 100) / 100;
-    const baseDate = dueDate ? new Date(dueDate + 'T00:00:00') : new Date(Date.now() + 30 * 86400000);
-    const createdDebts: Debt[] = [];
+  const createdAll: Debt[] = [];
+  const nowIso = new Date().toISOString();
+  const todayStr = nowIso.split('T')[0];
+  const creditorUser = data.users.find(u => phonesMatch(u.phone, cleanCreditor))?.name || 'Alguém';
 
-    for (let i = 1; i <= count; i++) {
-      const instDate = new Date(baseDate);
-      if (installmentFrequency === 'biweekly') {
-        instDate.setDate(instDate.getDate() + (i - 1) * 15);
-      } else {
-        instDate.setMonth(instDate.getMonth() + (i - 1));
+  for (const target of debtTargets) {
+    const debtorKey = target.debtor;
+    const targetAmount = target.shareAmount;
+    const isAutoConfirmed =
+      phonesMatch(debtorKey, cleanCreator) || phonesMatch(cleanCreditor, cleanCreator);
+    const splitSuffix = isSplitPlan ? ` (1/${splitParticipants.length} da divisão)` : '';
+
+    if (count > 1) {
+      const parentInstallmentId = `inst_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      const baseInstAmount = Math.floor((targetAmount / count) * 100) / 100;
+      const remainder = Math.round((targetAmount - baseInstAmount * count) * 100) / 100;
+      const baseDate = dueDate ? new Date(dueDate + 'T00:00:00') : new Date(Date.now() + 30 * 86400000);
+      const targetDebts: Debt[] = [];
+
+      for (let i = 1; i <= count; i++) {
+        const instDate = new Date(baseDate);
+        if (installmentFrequency === 'biweekly') {
+          instDate.setDate(instDate.getDate() + (i - 1) * 15);
+        } else {
+          instDate.setMonth(instDate.getMonth() + (i - 1));
+        }
+        const instDueDateStr = instDate.toISOString().split('T')[0];
+        const instAmount = i === count ? Number((baseInstAmount + remainder).toFixed(2)) : baseInstAmount;
+
+        const newDebtItem: Debt = {
+          id: `d_${Date.now()}_${i}_${Math.floor(Math.random() * 10000)}`,
+          creatorPhone: cleanCreator,
+          creditorPhone: cleanCreditor,
+          debtorPhone: debtorKey,
+          amount: instAmount,
+          originalAmount: instAmount,
+          description: `${description}${splitSuffix} (${i}/${count})`,
+          category: category || 'Geral',
+          date: todayStr,
+          dueDate: instDueDateStr,
+          status: isAutoConfirmed ? 'confirmed' : 'pending_confirmation',
+          sharedPhones: cleanSharedRaw,
+          installmentNumber: i,
+          totalInstallments: count,
+          parentInstallmentId
+        };
+
+        data.debts.push(newDebtItem);
+        targetDebts.push(newDebtItem);
+        createdAll.push(newDebtItem);
       }
-      const instDueDateStr = instDate.toISOString().split('T')[0];
-      const instAmount = i === count ? Number((baseInstAmount + remainder).toFixed(2)) : baseInstAmount;
 
-      const newDebtItem: Debt = {
-        id: `d_${Date.now()}_${i}_${Math.floor(Math.random() * 1000)}`,
-        creatorPhone,
-        creditorPhone,
-        debtorPhone,
-        amount: instAmount,
-        originalAmount: instAmount,
-        description: `${description} (${i}/${count})`,
-        category: category || 'Geral',
-        date: new Date().toISOString().split('T')[0],
-        dueDate: instDueDateStr,
-        status: debtorPhone === creatorPhone || creditorPhone === creatorPhone ? 'confirmed' : 'pending_confirmation',
-        sharedPhones: sharedPhones || [],
-        installmentNumber: i,
-        totalInstallments: count,
-        parentInstallmentId
-      };
-
-      data.debts.push(newDebtItem);
-      createdDebts.push(newDebtItem);
-    }
-
-    // Notify debtor about installment plan
-    if (debtorPhone && debtorPhone !== creatorPhone) {
-      const creditorUser = data.users.find(u => u.phone === creditorPhone)?.name || 'Alguém';
-      data.notifications.push({
-        id: 'n_' + Date.now() + Math.random(),
-        recipientPhone: debtorPhone,
-        senderPhone: creatorPhone,
-        type: 'debt_request',
-        title: 'Nova Compra Parcelada Registrada',
-        message: `${creditorUser} registrou uma conta parcelada em ${count}x de R$ ${(numAmount / count).toFixed(2)} (${description}) com você. Toque para confirmar.`,
-        relatedId: createdDebts[0].id,
-        read: false,
-        createdAt: new Date().toISOString()
-      });
-    }
-
-    saveData(data);
-    return res.json(createdDebts[0]);
-  }
-
-  const newDebt: Debt = {
-    id: 'd_' + Date.now(),
-    creatorPhone,
-    creditorPhone,
-    debtorPhone,
-    amount: Number(amount),
-    originalAmount: Number(amount),
-    description,
-    category: category || 'Geral',
-    date: new Date().toISOString().split('T')[0],
-    dueDate: dueDate || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
-    status: debtorPhone === creatorPhone || creditorPhone === creatorPhone ? 'confirmed' : 'pending_confirmation',
-    sharedPhones: sharedPhones || []
-  };
-
-  data.debts.push(newDebt);
-
-  // If debtor is someone else, notify debtor
-  if (debtorPhone && debtorPhone !== creatorPhone) {
-    const creditorUser = data.users.find(u => u.phone === creditorPhone)?.name || 'Alguém';
-    data.notifications.push({
-      id: 'n_' + Date.now() + Math.random(),
-      recipientPhone: debtorPhone,
-      senderPhone: creatorPhone,
-      type: 'debt_request',
-      title: 'Nova Dívida Registrada',
-      message: `${creditorUser} registrou que você deve R$ ${Number(amount).toFixed(2)} (${description}). Toque para confirmar.`,
-      relatedId: newDebt.id,
-      read: false,
-      createdAt: new Date().toISOString()
-    });
-  }
-
-  // If shared with other phones
-  if (sharedPhones && Array.isArray(sharedPhones)) {
-    sharedPhones.forEach(p => {
-      if (p !== creatorPhone && p !== debtorPhone) {
-        data.notifications.push({
-          id: 'n_' + Date.now() + Math.random(),
-          recipientPhone: p,
-          senderPhone: creatorPhone,
+      if (debtorKey && !phonesMatch(debtorKey, cleanCreator)) {
+        const title = 'Nova Compra Parcelada Registrada';
+        const message = `${creditorUser} registrou uma conta parcelada em ${count}x de R$ ${(targetAmount / count).toFixed(2)} (${description}${splitSuffix}) com você.`;
+        data.notifications.unshift({
+          id: `n_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+          recipientPhone: debtorKey,
+          senderPhone: cleanCreator,
           type: 'debt_request',
-          title: 'Conta Compartilhada',
-          message: `Você foi incluído(a) em uma despesa dividida: ${description} (R$ ${Number(amount).toFixed(2)}).`,
-          relatedId: newDebt.id,
+          title,
+          message,
+          relatedId: targetDebts[0].id,
           read: false,
-          createdAt: new Date().toISOString()
+          createdAt: nowIso
+        });
+        await sendWebPushToPhone(data, debtorKey, {
+          title,
+          body: message,
+          tag: `tedevo-debt-${targetDebts[0].id}`,
+          url: '/'
         });
       }
-    });
+    } else {
+      const newDebt: Debt = {
+        id: `d_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        creatorPhone: cleanCreator,
+        creditorPhone: cleanCreditor,
+        debtorPhone: debtorKey,
+        amount: targetAmount,
+        originalAmount: targetAmount,
+        description: `${description}${splitSuffix}`,
+        category: category || 'Geral',
+        date: todayStr,
+        dueDate: dueDate || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
+        status: isAutoConfirmed ? 'confirmed' : 'pending_confirmation',
+        sharedPhones: cleanSharedRaw
+      };
+
+      data.debts.push(newDebt);
+      createdAll.push(newDebt);
+
+      if (debtorKey && !phonesMatch(debtorKey, cleanCreator)) {
+        const title = isSplitPlan ? 'Conta Dividida Registrada' : 'Nova Dívida Registrada';
+        const message = `${creditorUser} registrou que você deve R$ ${targetAmount.toFixed(2)} (${description}${splitSuffix}).`;
+        data.notifications.unshift({
+          id: `n_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+          recipientPhone: debtorKey,
+          senderPhone: cleanCreator,
+          type: 'debt_request',
+          title,
+          message,
+          relatedId: newDebt.id,
+          read: false,
+          createdAt: nowIso
+        });
+        await sendWebPushToPhone(data, debtorKey, {
+          title,
+          body: message,
+          tag: `tedevo-debt-${newDebt.id}`,
+          url: '/'
+        });
+      }
+    }
   }
 
   saveData(data);
-  res.json(newDebt);
+  res.json(createdAll[0]);
 });
 
 // Confirm or Reject Debt
@@ -1592,15 +1777,16 @@ app.post('/api/debts/:id/status', (req, res) => {
   const debt = data.debts.find(d => d.id === id);
   if (!debt) return res.status(404).json({ error: 'Dívida não encontrada' });
 
+  const cleanUser = normalizePhone(userPhone);
   debt.status = status;
   saveData(data);
 
   // Notify creator
-  const userObj = data.users.find(u => u.phone === userPhone)?.name || 'Alguém';
+  const userObj = data.users.find(u => normalizePhone(u.phone) === cleanUser)?.name || 'Alguém';
   data.notifications.push({
     id: 'n_' + Date.now(),
-    recipientPhone: debt.creatorPhone,
-    senderPhone: userPhone,
+    recipientPhone: normalizePhone(debt.creatorPhone),
+    senderPhone: cleanUser,
     type: status === 'confirmed' ? 'debt_confirmed' : 'rejected',
     title: status === 'confirmed' ? 'Dívida Confirmada! ✅' : 'Dívida Recusada ❌',
     message: `${userObj} ${status === 'confirmed' ? 'confirmou' : 'recusou'} a dívida "${debt.description}" (R$ ${debt.amount.toFixed(2)}).`,
@@ -1618,12 +1804,14 @@ app.post('/api/payments', (req, res) => {
   const { debtId, payerPhone, receiverPhone, amount, note } = req.body;
   const data = loadData();
 
+  const cleanPayer = normalizePhone(payerPhone);
+  const cleanReceiver = normalizePhone(receiverPhone);
   const paymentAmount = Number(amount);
   const payment: Payment = {
     id: 'p_' + Date.now(),
     debtId,
-    payerPhone,
-    receiverPhone,
+    payerPhone: cleanPayer,
+    receiverPhone: cleanReceiver,
     amount: paymentAmount,
     date: new Date().toISOString().split('T')[0],
     note: note || 'Pagamento realizado'
@@ -1642,11 +1830,11 @@ app.post('/api/payments', (req, res) => {
   }
 
   // Notify receiver
-  const payerName = data.users.find(u => u.phone === payerPhone)?.name || 'Alguém';
+  const payerName = data.users.find(u => normalizePhone(u.phone) === cleanPayer)?.name || 'Alguém';
   data.notifications.push({
     id: 'n_' + Date.now(),
-    recipientPhone: receiverPhone,
-    senderPhone: payerPhone,
+    recipientPhone: cleanReceiver,
+    senderPhone: cleanPayer,
     type: 'payment_received',
     title: 'Pagamento Recebido! 💸',
     message: `${payerName} efetuou um pagamento de R$ ${paymentAmount.toFixed(2)} (${note || 'Quitação/Abatimento'}).`,
@@ -1688,6 +1876,8 @@ app.post('/api/recurring', (req, res) => {
   } = req.body;
   const data = loadData();
 
+  const cleanCreator = normalizePhone(creatorPhone);
+  const cleanTarget = normalizePhone(targetPhone);
   const freq = Math.max(1, Number(frequencyDays) || 15);
   const numAmount = Math.max(0, Number(amount) || 0);
   const baseDate = firstDueDate
@@ -1716,8 +1906,8 @@ app.post('/api/recurring', (req, res) => {
       id: 'r_' + Date.now(),
       title,
       amount: displayPerInstallment,
-      creatorPhone,
-      targetPhone,
+      creatorPhone: cleanCreator,
+      targetPhone: cleanTarget,
       frequencyDays: freq,
       nextDueDate: baseDateStr,
       description,
@@ -1731,8 +1921,8 @@ app.post('/api/recurring', (req, res) => {
 
     // Also generate scheduled installment entries so they appear in Cronograma & Dívidas
     const parentInstallmentId = 'rec_inst_' + Date.now();
-    const creditorPhone = itemRole === 'i_am_creditor' ? creatorPhone : targetPhone;
-    const debtorPhone = itemRole === 'i_am_creditor' ? targetPhone : creatorPhone;
+    const creditorPhone = itemRole === 'i_am_creditor' ? cleanCreator : cleanTarget;
+    const debtorPhone = itemRole === 'i_am_creditor' ? cleanTarget : cleanCreator;
 
     for (let i = 1; i <= count; i++) {
       const instDate = new Date(baseDate);
@@ -1746,7 +1936,7 @@ app.post('/api/recurring', (req, res) => {
 
       data.debts.push({
         id: `d_${Date.now()}_${i}_${Math.floor(Math.random() * 1000)}`,
-        creatorPhone,
+        creatorPhone: cleanCreator,
         creditorPhone,
         debtorPhone,
         amount: instAmount,
@@ -1763,12 +1953,12 @@ app.post('/api/recurring', (req, res) => {
       });
     }
 
-    if (debtorPhone && debtorPhone !== creatorPhone) {
-      const creditorUser = data.users.find(u => u.phone === creditorPhone)?.name || 'Alguém';
+    if (debtorPhone && debtorPhone !== cleanCreator) {
+      const creditorUser = data.users.find(u => normalizePhone(u.phone) === creditorPhone)?.name || 'Alguém';
       data.notifications.push({
         id: 'n_' + Date.now() + Math.floor(Math.random() * 1000),
         recipientPhone: debtorPhone,
-        senderPhone: creatorPhone,
+        senderPhone: cleanCreator,
         type: 'debt_request',
         title: 'Novo Compromisso Parcelado Agendado',
         message: `${creditorUser} agendou "${title}" em ${count}x de R$ ${displayPerInstallment.toFixed(2)} (a cada ${freq} dias).`,
@@ -1786,8 +1976,8 @@ app.post('/api/recurring', (req, res) => {
     id: 'r_' + Date.now(),
     title,
     amount: numAmount,
-    creatorPhone,
-    targetPhone,
+    creatorPhone: cleanCreator,
+    targetPhone: cleanTarget,
     frequencyDays: freq,
     nextDueDate: baseDateStr,
     description

@@ -1,5 +1,6 @@
 import { User, NotificationItem } from '../types';
-import { Bell, LogOut, Users, Calendar, DollarSign, PieChart, Smartphone } from 'lucide-react';
+import { phonesMatch } from '../utils/phone';
+import { Bell, LogOut, Users, Calendar, DollarSign, PieChart } from 'lucide-react';
 
 interface NavbarProps {
   currentUser: User;
@@ -23,7 +24,7 @@ export function Navbar({
   onLogout
 }: NavbarProps) {
   const unreadCount = notifications.filter(
-    n => n.recipientPhone === currentUser.phone && !n.read
+    n => phonesMatch(n.recipientPhone, currentUser.phone) && !n.read
   ).length;
 
   return (
@@ -87,7 +88,7 @@ export function Navbar({
               }`}
             >
               <Calendar className="w-3.5 h-3.5" />
-              <span>Calendário & Diarista</span>
+              <span>Agenda & Parcelas</span>
             </button>
             <button
               onClick={() => setActiveTab('contacts')}

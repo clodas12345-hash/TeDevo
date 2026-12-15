@@ -1,104 +1,25 @@
 import { Capacitor } from '@capacitor/core';
 
 export const IS_NATIVE_APK = Capacitor.isNativePlatform();
-export const IS_OFFLINE_PREVIEW = !IS_NATIVE_APK;
+export const USE_FIREBASE_CLOUD = true;
+export const IS_OFFLINE_PREVIEW = false;
 
-export const ONLINE_API_BASE_URL = (
-  'https://ais-pre-jiozl5nvrrw3owvp2iogv6-473118395752.us-west2.run.app'
-).replace(/\/+$/, '');
+export const DEFAULT_ONLINE_API_BASE_URL = 'Firebase Firestore';
 
-function isCloudOrApiUrl(rawUrl: string): boolean {
-  if (!rawUrl) return false;
-  const trimmed = rawUrl.trim();
-  if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
-    return false;
-  }
-  try {
-    const parsed = new URL(trimmed, window.location.href);
-    if (parsed.origin !== window.location.origin) {
-      return true;
-    }
-    if (parsed.pathname === '/api' || parsed.pathname.startsWith('/api/')) {
-      return true;
-    }
-    return false;
-  } catch {
-    return trimmed.startsWith('/api') || /^https?:\/\//i.test(trimmed);
-  }
+export function getOnlineApiBaseUrl(): string {
+  return DEFAULT_ONLINE_API_BASE_URL;
 }
+
+export function setCustomOnlineApiBaseUrl(_rawUrl: string | null): string {
+  return DEFAULT_ONLINE_API_BASE_URL;
+}
+
+export const ONLINE_API_BASE_URL = DEFAULT_ONLINE_API_BASE_URL;
 
 export function enforceOfflinePreviewGuard(): void {
-  if (!IS_OFFLINE_PREVIEW || typeof window === 'undefined') return;
-
-  const win = window as unknown as { __tedevoOfflineGuardInstalled?: boolean };
-  if (win.__tedevoOfflineGuardInstalled) return;
-  win.__tedevoOfflineGuardInstalled = true;
-
-  const nativeFetch = window.fetch ? window.fetch.bind(window) : globalThis.fetch.bind(globalThis);
-  try {
-    Object.defineProperty(window, 'fetch', {
-      value: (input: RequestInfo | URL, init?: RequestInit) => {
-        const rawUrl =
-          typeof input === 'string'
-            ? input
-            : input instanceof URL
-            ? input.toString()
-            : input.url;
-
-        if (isCloudOrApiUrl(rawUrl)) {
-          return Promise.reject(
-            new Error('Conexão na nuvem proibida no Preview (modo 100% offline).')
-          );
-        }
-        return nativeFetch(input, init);
-      },
-      writable: true,
-      configurable: true
-    });
-  } catch {
-    // If window.fetch is non-configurable, rely on tedevoClient fallback
-  }
-
-  if (typeof XMLHttpRequest !== 'undefined') {
-    const nativeOpen = XMLHttpRequest.prototype.open;
-    XMLHttpRequest.prototype.open = function (
-      method: string,
-      url: string | URL,
-      async?: boolean,
-      username?: string | null,
-      password?: string | null
-    ) {
-      const rawUrl = typeof url === 'string' ? url : url.toString();
-      if (isCloudOrApiUrl(rawUrl)) {
-        throw new Error('Conexão na nuvem proibida no Preview (modo 100% offline).');
-      }
-      return nativeOpen.call(
-        this,
-        method,
-        url,
-        async !== undefined ? async : true,
-        username ?? null,
-        password ?? null
-      );
-    };
-  }
-
-  if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-    const nativeBeacon = navigator.sendBeacon.bind(navigator);
-    navigator.sendBeacon = (url: string | URL, data?: BodyInit | null) => {
-      const rawUrl = typeof url === 'string' ? url : url.toString();
-      if (isCloudOrApiUrl(rawUrl)) {
-        return false;
-      }
-      return nativeBeacon(url, data);
-    };
-  }
+  // Firebase Firestore cloud sync runs in both Web Preview and Android APK.
 }
 
-export function buildOnlineApiUrl(path: string): string {
-  if (IS_OFFLINE_PREVIEW) {
-    throw new Error('Conexão na nuvem proibida no Preview (modo 100% offline).');
-  }
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  return `${ONLINE_API_BASE_URL}${normalizedPath}`;
+export function buildOnlineApiUrl(path: string, _baseUrlOverride?: string): string {
+  return path.startsWith('/') ? path : `/${path}`;
 }

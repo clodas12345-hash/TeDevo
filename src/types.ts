@@ -79,12 +79,23 @@ export interface NotificationItem {
     | 'profile_update_request'
     | 'profile_update_response'
     | 'phone_change_request'
-    | 'phone_change_response';
+    | 'phone_change_response'
+    | 'apk_update';
   title: string;
   message: string;
   relatedId: string;
+  actionUrl?: string;
   read: boolean;
   createdAt: string;
+}
+
+export interface ApkUpdateInfo {
+  id: string;
+  version: string;
+  message: string;
+  downloadUrl: string;
+  publishedBy: string;
+  publishedAt: string;
 }
 
 export interface AutoReminderConfig {

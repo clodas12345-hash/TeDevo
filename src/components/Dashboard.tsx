@@ -1,7 +1,27 @@
-import { User, Debt, Payment, ProfileUpdateRequest, PhoneChangeRequest } from '../types';
+import { useState } from 'react';
+import { User, Debt, Payment, ProfileUpdateRequest, PhoneChangeRequest, ApkUpdateInfo } from '../types';
 import { KpiTopic } from './TopicDetailModal';
 import { UserAvatar } from './UserAvatar';
-import { ArrowUpRight, ArrowDownLeft, Plus, DollarSign, Clock, CheckCircle2, AlertCircle, Smartphone, Cloud, ChevronRight, UserCheck, Phone } from 'lucide-react';
+import { SyncStatusInfo, tedevoClient } from '../services/tedevoClient';
+import { phonesMatch, isApkUpdateAdmin } from '../utils/phone';
+import {
+  ArrowUpRight,
+  ArrowDownLeft,
+  Plus,
+  DollarSign,
+  Clock,
+  CheckCircle2,
+  AlertCircle,
+  Cloud,
+  CloudOff,
+  RefreshCw,
+  ChevronRight,
+  UserCheck,
+  Phone,
+  CloudDownload,
+  Megaphone,
+  Server
+} from 'lucide-react';
 
 interface DashboardProps {
   currentUser: User;
@@ -10,6 +30,16 @@ interface DashboardProps {
   payments: Payment[];
   profileUpdates?: ProfileUpdateRequest[];
   phoneChangeRequests?: PhoneChangeRequest[];
+  syncStatus?: SyncStatusInfo;
+  isSyncing?: boolean;
+  apkUpdate?: ApkUpdateInfo | null;
+  sessionVerified?: boolean;
+  onManualSync?: () => Promise<void> | void;
+  onCheckApkUpdate?: () => Promise<ApkUpdateInfo | null>;
+  onPublishApkUpdate?: (
+    payload: { version: string; message: string; downloadUrl: string },
+    pinForReauth?: string
+  ) => Promise<{ success: boolean; apkUpdate: ApkUpdateInfo; notifiedCount: number; pushDeliveredCount: number }>;
   onOpenAddDebt: () => void;
   onOpenPayment: () => void;
   onQuickDiarista?: () => void;
@@ -26,46 +56,135 @@ export function Dashboard({
   payments,
   profileUpdates = [],
   phoneChangeRequests = [],
+  syncStatus,
+  isSyncing = false,
+  apkUpdate,
+  sessionVerified = false,
+  onManualSync,
+  onCheckApkUpdate,
+  onPublishApkUpdate,
   onOpenAddDebt,
   onOpenPayment,
   onSelectTab,
-  onOpenPermissions,
   onOpenNotifications,
   onOpenTopic
 }: DashboardProps) {
-  // Calculate totals
-  // If I am the debtor (debtorPhone === currentUser.phone) and status === 'confirmed' -> I owe this amount
-  // If I am the creditor (creditorPhone === currentUser.phone) and status === 'confirmed' -> Others owe me this amount
-  
+  const [showServerConfig, setShowServerConfig] = useState(false);
+  const [serverUrlInput, setServerUrlInput] = useState(syncStatus?.serverUrl || '');
+  const [testingServer, setTestingServer] = useState(false);
+  const [serverTestMsg, setServerTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Admin APK Broadcast state (11953292570 only)
+  const isAdmin = isApkUpdateAdmin(currentUser.phone);
+  const [showApkBroadcast, setShowApkBroadcast] = useState(false);
+  const [apkVersion, setApkVersion] = useState(apkUpdate?.version || '1.1.0');
+  const [apkMessage, setApkMessage] = useState('');
+  const [apkDownloadUrl, setApkDownloadUrl] = useState(apkUpdate?.downloadUrl || '');
+  const [apkPin, setApkPin] = useState('');
+  const [publishingApk, setPublishingApk] = useState(false);
+  const [apkFeedback, setApkFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Calculate totals using normalized phone matching
   const myConfirmedDebts = debts.filter(
-    d => d.debtorPhone === currentUser.phone && d.status === 'confirmed' && d.amount > 0
+    d => phonesMatch(d.debtorPhone, currentUser.phone) && d.status === 'confirmed' && d.amount > 0
   );
   const totalIOwe = myConfirmedDebts.reduce((acc, d) => acc + d.amount, 0);
 
   const othersOweMe = debts.filter(
-    d => d.creditorPhone === currentUser.phone && d.status === 'confirmed' && d.amount > 0 && d.debtorPhone !== currentUser.phone
+    d =>
+      phonesMatch(d.creditorPhone, currentUser.phone) &&
+      d.status === 'confirmed' &&
+      d.amount > 0 &&
+      !phonesMatch(d.debtorPhone, currentUser.phone)
   );
   const totalOwedToMe = othersOweMe.reduce((acc, d) => acc + d.amount, 0);
 
   const netBalance = totalOwedToMe - totalIOwe;
 
   const pendingConfirmationCount = debts.filter(
-    d => d.debtorPhone === currentUser.phone && d.status === 'pending_confirmation'
+    d => phonesMatch(d.debtorPhone, currentUser.phone) && d.status === 'pending_confirmation'
   ).length;
 
   const pendingProfileUpdatesCount = profileUpdates.filter(
-    pu => pu.targetPhone === currentUser.phone && pu.status === 'pending'
+    pu => phonesMatch(pu.targetPhone, currentUser.phone) && pu.status === 'pending'
   ).length;
 
   const pendingPhoneChangeCount = phoneChangeRequests.filter(
     pc =>
       pc.status === 'pending' &&
-      pc.approvals.some(a => a.phone === currentUser.phone && a.status === 'pending')
+      pc.approvals.some(a => phonesMatch(a.phone, currentUser.phone) && a.status === 'pending')
   ).length;
 
   const getUserName = (phone: string) => {
-    const u = users.find(user => user.phone === phone);
+    const u = users.find(user => phonesMatch(user.phone, phone));
     return u ? u.name : phone;
+  };
+
+  const recentInvolvingMe = debts
+    .filter(
+      d =>
+        (phonesMatch(d.debtorPhone, currentUser.phone) ||
+          phonesMatch(d.creditorPhone, currentUser.phone)) &&
+        d.status !== 'rejected'
+    )
+    .slice()
+    .reverse()
+    .slice(0, 4);
+
+  const recentPayments = payments.slice().reverse().slice(0, 4);
+
+  const isCloudConnected = syncStatus?.mode === 'cloud';
+  const isLocalFallback = syncStatus?.mode === 'local_fallback';
+
+  const handleTestAndSaveServer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTestingServer(true);
+    setServerTestMsg(null);
+    try {
+      const target = serverUrlInput.trim();
+      const result = await tedevoClient.testCloudConnection(target || undefined);
+      setServerTestMsg({ ok: result.ok, text: result.message });
+      if (result.ok && onManualSync) {
+        await onManualSync();
+      }
+    } catch (err: any) {
+      setServerTestMsg({
+        ok: false,
+        text: err?.message || 'Não foi possível conectar neste endereço.'
+      });
+    } finally {
+      setTestingServer(false);
+    }
+  };
+
+  const handlePublishApk = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onPublishApkUpdate) return;
+    setPublishingApk(true);
+    setApkFeedback(null);
+    try {
+      const res = await onPublishApkUpdate(
+        {
+          version: apkVersion.trim(),
+          message: apkMessage.trim(),
+          downloadUrl: apkDownloadUrl.trim()
+        },
+        !sessionVerified && apkPin.trim() ? apkPin.trim() : undefined
+      );
+      setApkFeedback({
+        ok: true,
+        text: `Notificação v${res.apkUpdate.version} enviada para ${res.notifiedCount} membro(s)!`
+      });
+      setApkMessage('');
+      setApkPin('');
+    } catch (err: any) {
+      setApkFeedback({
+        ok: false,
+        text: err?.message || 'Erro ao publicar atualização do APK.'
+      });
+    } finally {
+      setPublishingApk(false);
+    }
   };
 
   return (
@@ -85,10 +204,34 @@ export function Dashboard({
                 <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
                   Olá, {currentUser.name}
                 </h2>
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                  <Cloud className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                  Nuvem Ativa
-                </span>
+
+                {isCloudConnected ? (
+                  <button
+                    type="button"
+                    onClick={() => onManualSync?.()}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 transition-colors"
+                    title="Sincronizado em tempo real com Firebase Firestore. Toque para atualizar."
+                  >
+                    <Cloud className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                    <span>{isSyncing ? 'Sincronizando Firebase...' : 'Firebase Nuvem'}</span>
+                    <RefreshCw className={`w-2.5 h-2.5 ml-0.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                  </button>
+                ) : isLocalFallback ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowServerConfig(prev => !prev)}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 transition-colors"
+                    title="Sem conexão com o Firebase Firestore. Toque para testar."
+                  >
+                    <CloudOff className="w-3 h-3 text-rose-600 dark:text-rose-400" />
+                    <span>Firebase Desconectado</span>
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                    <CloudOff className="w-3 h-3" />
+                    <span>Modo Local</span>
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500 font-mono mt-0.5">
                 {currentUser.phone}
@@ -117,9 +260,199 @@ export function Dashboard({
         </div>
       </div>
 
+      {/* Warning Banner when Firebase cannot connect */}
+      {isLocalFallback && (
+        <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 bg-rose-600 text-white rounded-xl flex items-center justify-center shrink-0 mt-0.5">
+                <CloudOff className="w-4 h-4" />
+              </div>
+              <div className="text-xs space-y-1">
+                <h4 className="font-bold text-rose-900 dark:text-rose-200 text-sm">
+                  Sincronização com o Firebase está indisponível
+                </h4>
+                <p className="text-rose-800 dark:text-rose-300 leading-relaxed">
+                  Verifique a conexão com a internet para que os dados sincronizem entre os celulares na nuvem Firebase.
+                  {syncStatus?.lastError ? ` Detalhe: ${syncStatus.lastError}` : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleTestAndSaveServer}
+                disabled={testingServer || isSyncing}
+                className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${testingServer || isSyncing ? 'animate-spin' : ''}`} />
+                <span>{testingServer ? 'Testando...' : 'Reconectar Firebase'}</span>
+              </button>
+            </div>
+          </div>
+
+          {(showServerConfig || serverTestMsg) && (
+            <div className="pt-2 border-t border-rose-200 dark:border-rose-800/70">
+              <p
+                className={`text-xs font-medium ${
+                  serverTestMsg?.ok
+                    ? 'text-emerald-700 dark:text-emerald-300'
+                    : 'text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                {serverTestMsg?.text || 'Toque em Reconectar Firebase para testar a nuvem.'}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* APK Cloud Update Notification Banner for Members */}
+      {apkUpdate && (
+        <div className="bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 bg-indigo-600 text-white rounded-xl flex items-center justify-center shrink-0">
+              <CloudDownload className="w-5 h-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-indigo-950 dark:text-indigo-100">
+                Nova versão do APK disponível (v{apkUpdate.version})
+              </h4>
+              <p className="text-xs text-indigo-700 dark:text-indigo-300 mt-0.5">
+                {apkUpdate.message}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {onCheckApkUpdate && (
+              <button
+                type="button"
+                onClick={() => onCheckApkUpdate()}
+                className="px-3 py-2 bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 rounded-xl text-xs font-semibold hover:bg-indigo-100/60"
+              >
+                Buscar na Nuvem
+              </button>
+            )}
+            <a
+              href={apkUpdate.downloadUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <CloudDownload className="w-3.5 h-3.5" />
+              <span>Baixar APK</span>
+            </a>
+          </div>
+        </div>
+      )}
+
+      {/* Exclusive APK Broadcast Panel (11 95329-2570 only) */}
+      {isAdmin && onPublishApkUpdate && (
+        <div className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800/70 rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                <Megaphone className="w-4 h-4" />
+              </div>
+              <div>
+                <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                  Aviso Exclusivo de Atualização do APK
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Autorizado para o número 11 95329-2570 notificar todos os membros na nuvem.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowApkBroadcast(prev => !prev)}
+              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shrink-0"
+            >
+              {showApkBroadcast ? 'Fechar' : 'Notificar Atualização'}
+            </button>
+          </div>
+
+          {showApkBroadcast && (
+            <form onSubmit={handlePublishApk} className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Versão do APK
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ex: 1.2.0"
+                    value={apkVersion}
+                    onChange={e => setApkVersion(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Link na Nuvem do APK (https://...)
+                  </label>
+                  <input
+                    type="url"
+                    required
+                    placeholder="https://..."
+                    value={apkDownloadUrl}
+                    onChange={e => setApkDownloadUrl(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Mensagem para todos os membros
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: Nova atualização disponível com sincronização melhorada!"
+                  value={apkMessage}
+                  onChange={e => setApkMessage(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+              {!sessionVerified && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Confirme seu PIN para publicar
+                  </label>
+                  <input
+                    type="password"
+                    maxLength={8}
+                    placeholder="••••"
+                    value={apkPin}
+                    onChange={e => setApkPin(e.target.value)}
+                    className="w-40 px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white tracking-widest"
+                  />
+                </div>
+              )}
+              {apkFeedback && (
+                <p className={`text-xs font-medium ${apkFeedback.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
+                  {apkFeedback.text}
+                </p>
+              )}
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={publishingApk}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold"
+                >
+                  {publishingApk ? 'Enviando...' : 'Publicar & Notificar Todos'}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
+
       {/* Pending Confirmation Alert if any */}
       {pendingConfirmationCount > 0 && (
-        <div 
+        <div
           onClick={() => onSelectTab('debts')}
           className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 flex items-center justify-between cursor-pointer hover:bg-amber-100/60 transition-colors"
         >
@@ -198,7 +531,7 @@ export function Dashboard({
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {/* Total Owed By Me - Red outline in volta */}
+        {/* Total Owed By Me - Red outline */}
         <button
           type="button"
           onClick={() => onOpenTopic?.('owe')}
@@ -227,7 +560,7 @@ export function Dashboard({
           </div>
         </button>
 
-        {/* Total Owed To Me - Green outline in volta */}
+        {/* Total Owed To Me - Green outline */}
         <button
           type="button"
           onClick={() => onOpenTopic?.('receive')}
@@ -304,68 +637,83 @@ export function Dashboard({
           </div>
 
           <div className="space-y-3">
-            {debts
-              .filter(d => d.debtorPhone === currentUser.phone || d.creditorPhone === currentUser.phone)
-              .slice(0, 4)
-              .map(debt => {
-                const isIOwe = debt.debtorPhone === currentUser.phone;
-                const otherPhone = isIOwe ? debt.creditorPhone : debt.debtorPhone;
-                const otherName = getUserName(otherPhone);
+            {recentInvolvingMe.map(debt => {
+              const isIOwe = phonesMatch(debt.debtorPhone, currentUser.phone);
+              const otherPhone = isIOwe ? debt.creditorPhone : debt.debtorPhone;
+              const otherName = getUserName(otherPhone);
 
-                return (
-                  <div
-                    key={debt.id}
-                    className={`p-3.5 rounded-xl border-2 flex items-center justify-between gap-3 transition-all ${
-                      isIOwe
-                        ? 'border-red-500 bg-red-50/25 dark:bg-red-950/20 shadow-xs'
-                        : 'border-emerald-500 bg-emerald-50/25 dark:bg-emerald-950/20 shadow-xs'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                        isIOwe ? 'bg-red-100 text-red-600 dark:bg-red-950/60 dark:text-red-400' : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
-                      }`}>
-                        {isIOwe ? <ArrowUpRight className="w-4 h-4" /> : <ArrowDownLeft className="w-4 h-4" />}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                            {debt.description}
-                          </span>
-                          {debt.installmentNumber && debt.totalInstallments && (
-                            <span className="px-1.5 py-0.2 text-[9px] font-bold bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 rounded border border-indigo-200 dark:border-indigo-800">
-                              {debt.installmentNumber}/{debt.totalInstallments}
-                            </span>
-                          )}
-                          <span className={`px-1.5 py-0.2 text-[10px] font-bold rounded ${
-                            isIOwe ? 'bg-red-500 text-white' : 'bg-emerald-600 text-white'
-                          }`}>
-                            {isIOwe ? '🔴 Devo' : '🟢 Receber'}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                          {isIOwe ? `Você deve para ${otherName}` : `${otherName} te deve`} · {debt.date}
-                        </div>
-                      </div>
+              return (
+                <div
+                  key={debt.id}
+                  className={`p-3.5 rounded-xl border-2 flex items-center justify-between gap-3 transition-all ${
+                    isIOwe
+                      ? 'border-red-500 bg-red-50/25 dark:bg-red-950/20 shadow-xs'
+                      : 'border-emerald-500 bg-emerald-50/25 dark:bg-emerald-950/20 shadow-xs'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        isIOwe
+                          ? 'bg-red-100 text-red-600 dark:bg-red-950/60 dark:text-red-400'
+                          : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
+                      }`}
+                    >
+                      {isIOwe ? <ArrowUpRight className="w-4 h-4" /> : <ArrowDownLeft className="w-4 h-4" />}
                     </div>
-
-                    <div className="text-right shrink-0">
-                      <div className={`text-sm font-black tabular-nums ${isIOwe ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                        R$ {debt.amount.toFixed(2)}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {debt.description}
+                        </span>
+                        {debt.installmentNumber && debt.totalInstallments && (
+                          <span className="px-1.5 py-0.2 text-[9px] font-bold bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 rounded border border-indigo-200 dark:border-indigo-800">
+                            {debt.installmentNumber}/{debt.totalInstallments}
+                          </span>
+                        )}
+                        <span
+                          className={`px-1.5 py-0.2 text-[10px] font-bold rounded ${
+                            isIOwe ? 'bg-red-500 text-white' : 'bg-emerald-600 text-white'
+                          }`}
+                        >
+                          {isIOwe ? '🔴 Devo' : '🟢 Receber'}
+                        </span>
                       </div>
-                      <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-medium ${
-                        debt.status === 'confirmed' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' :
-                        debt.status === 'pending_confirmation' ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300' :
-                        'bg-slate-200 text-slate-700'
-                      }`}>
-                        {debt.status === 'confirmed' ? 'Confirmada' : debt.status === 'pending_confirmation' ? 'Pendente' : 'Quitada'}
-                      </span>
+                      <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                        {isIOwe ? `Você deve para ${otherName}` : `${otherName} te deve`} · {debt.date}
+                      </div>
                     </div>
                   </div>
-                );
-              })}
 
-            {debts.filter(d => d.debtorPhone === currentUser.phone || d.creditorPhone === currentUser.phone).length === 0 && (
+                  <div className="text-right shrink-0">
+                    <div
+                      className={`text-sm font-black tabular-nums ${
+                        isIOwe ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      R$ {debt.amount.toFixed(2)}
+                    </div>
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                        debt.status === 'confirmed'
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : debt.status === 'pending_confirmation'
+                            ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                            : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {debt.status === 'confirmed'
+                        ? 'Confirmada'
+                        : debt.status === 'pending_confirmation'
+                          ? 'Pendente'
+                          : 'Quitada'}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+
+            {recentInvolvingMe.length === 0 && (
               <div className="text-center py-8 text-slate-400 text-xs">
                 Nenhuma dívida registrada ainda. Adicione a primeira!
               </div>
@@ -384,11 +732,11 @@ export function Dashboard({
           </div>
 
           <div className="space-y-3">
-            {payments.slice(0, 4).map(pay => {
+            {recentPayments.map(pay => {
               const payerName = getUserName(pay.payerPhone);
               const receiverName = getUserName(pay.receiverPhone);
-              const isMyPayment = pay.payerPhone === currentUser.phone;
-              const isMyReceipt = pay.receiverPhone === currentUser.phone;
+              const isMyPayment = phonesMatch(pay.payerPhone, currentUser.phone);
+              const isMyReceipt = phonesMatch(pay.receiverPhone, currentUser.phone);
 
               return (
                 <div
@@ -421,7 +769,7 @@ export function Dashboard({
               );
             })}
 
-            {payments.length === 0 && (
+            {recentPayments.length === 0 && (
               <div className="text-center py-8 text-slate-400 text-xs">
                 Nenhum pagamento registrado ainda.
               </div>

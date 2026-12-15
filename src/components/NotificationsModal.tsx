@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { User, NotificationItem, ProfileUpdateRequest, PhoneChangeRequest } from '../types';
+import { User, NotificationItem, ProfileUpdateRequest, PhoneChangeRequest, ApkUpdateInfo } from '../types';
 import { UserAvatar } from './UserAvatar';
-import { X, Bell, CheckCircle2, ArrowRight, Check, UserCheck, Phone } from 'lucide-react';
+import { phonesMatch } from '../utils/phone';
+import { X, Bell, CheckCircle2, ArrowRight, Check, UserCheck, Phone, CloudDownload, RefreshCw } from 'lucide-react';
 
 interface NotificationsModalProps {
   currentUser: User;
@@ -10,6 +11,8 @@ interface NotificationsModalProps {
   profileUpdates?: ProfileUpdateRequest[];
   phoneChangeRequests?: PhoneChangeRequest[];
   sessionVerified?: boolean;
+  apkUpdate?: ApkUpdateInfo | null;
+  onCheckApkUpdate?: () => Promise<ApkUpdateInfo | null>;
   onClose: () => void;
   onMarkRead: (id: string) => void;
   onGoToDebts: () => void;
@@ -32,21 +35,24 @@ export function NotificationsModal({
   profileUpdates = [],
   phoneChangeRequests = [],
   sessionVerified = false,
+  apkUpdate,
+  onCheckApkUpdate,
   onClose,
   onMarkRead,
   onGoToDebts,
   onRespondProfileUpdate,
   onRespondPhoneChange
 }: NotificationsModalProps) {
-  const myNotifs = notifications.filter(n => n.recipientPhone === currentUser.phone);
+  const myNotifs = notifications.filter(n => phonesMatch(n.recipientPhone, currentUser.phone));
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reauthRequestId, setReauthRequestId] = useState<string | null>(null);
   const [reauthAction, setReauthAction] = useState<'accept' | 'reject'>('accept');
   const [reauthPin, setReauthPin] = useState('');
   const [actionError, setActionError] = useState('');
+  const [checkingCloudApk, setCheckingCloudApk] = useState(false);
 
   const getUserName = (phone: string) => {
-    const u = users.find(user => user.phone === phone);
+    const u = users.find(user => phonesMatch(user.phone, phone));
     return u ? u.name : phone;
   };
 
@@ -199,6 +205,39 @@ export function NotificationsModal({
                   )}
                 </div>
 
+                {n.type === 'apk_update' && (n.actionUrl || apkUpdate?.downloadUrl) && (
+                  <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700/60 flex flex-wrap items-center justify-end gap-2">
+                    {onCheckApkUpdate && (
+                      <button
+                        type="button"
+                        disabled={checkingCloudApk}
+                        onClick={async () => {
+                          setCheckingCloudApk(true);
+                          try {
+                            await onCheckApkUpdate();
+                          } finally {
+                            setCheckingCloudApk(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 rounded-xl text-xs font-semibold flex items-center gap-1"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${checkingCloudApk ? 'animate-spin' : ''}`} />
+                        <span>Verificar Nuvem</span>
+                      </button>
+                    )}
+                    <a
+                      href={n.actionUrl || apkUpdate?.downloadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => onMarkRead(n.id)}
+                      className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm"
+                    >
+                      <CloudDownload className="w-3.5 h-3.5" />
+                      <span>Baixar APK na Nuvem</span>
+                    </a>
+                  </div>
+                )}
+
                 {(n.type === 'debt_request' || n.type === 'payment_reminder') && (
                   <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700/60 flex justify-end">
                     <button
@@ -337,7 +376,7 @@ export function NotificationsModal({
 
                 {n.type === 'phone_change_request' && phoneChangeReq && (() => {
                   const myApproval = phoneChangeReq.approvals.find(
-                    a => a.phone === currentUser.phone
+                    a => phonesMatch(a.phone, currentUser.phone)
                   );
                   const canRespond =
                     phoneChangeReq.status === 'pending' &&

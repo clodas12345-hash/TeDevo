@@ -1,14 +1,37 @@
 import { useState } from 'react';
-import { X, ShieldCheck, BellRing, QrCode, Users, ZoomIn } from 'lucide-react';
+import { ApkUpdateInfo } from '../types';
+import { X, ShieldCheck, BellRing, QrCode, Users, ZoomIn, CloudDownload, RefreshCw } from 'lucide-react';
 
 interface AboutAppModalProps {
+  apkUpdate?: ApkUpdateInfo | null;
+  onCheckApkUpdate?: () => Promise<ApkUpdateInfo | null>;
   onClose: () => void;
 }
 
 const APP_LOGO = '/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png';
 
-export function AboutAppModal({ onClose }: AboutAppModalProps) {
+export function AboutAppModal({ apkUpdate, onCheckApkUpdate, onClose }: AboutAppModalProps) {
   const [expandedLogo, setExpandedLogo] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [checkFeedback, setCheckFeedback] = useState<string | null>(null);
+
+  const handleCheckUpdate = async () => {
+    if (!onCheckApkUpdate) return;
+    setCheckingUpdate(true);
+    setCheckFeedback(null);
+    try {
+      const latest = await onCheckApkUpdate();
+      if (latest) {
+        setCheckFeedback(`Versão v${latest.version} disponível na nuvem para download.`);
+      } else {
+        setCheckFeedback('Nenhuma nova versão do APK foi publicada na nuvem até o momento.');
+      }
+    } catch (err: any) {
+      setCheckFeedback(err?.message || 'Não foi possível verificar atualizações na nuvem.');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   return (
     <>
@@ -62,7 +85,7 @@ export function AboutAppModal({ onClose }: AboutAppModalProps) {
             </div>
 
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              O <strong>TeDevo</strong> serve para organizar empréstimos, contas divididas, parcelamentos e serviços recorrentes (como diarista) direto pelo número de telefone, sem planilhas ou cobranças constrangedoras.
+              O <strong>TeDevo</strong> serve para organizar empréstimos, contas divididas, parcelamentos e compromissos recorrentes direto pelo número de telefone, sem planilhas ou cobranças constrangedoras.
             </p>
 
             <div className="space-y-2.5 text-xs">
@@ -94,6 +117,55 @@ export function AboutAppModal({ onClose }: AboutAppModalProps) {
                 </div>
               </div>
             </div>
+
+            {(apkUpdate || onCheckApkUpdate) && (
+              <div className="p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-bold text-indigo-900 dark:text-indigo-200">
+                    <CloudDownload className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <span>Atualização do APK na Nuvem</span>
+                  </div>
+                  {onCheckApkUpdate && (
+                    <button
+                      type="button"
+                      disabled={checkingUpdate}
+                      onClick={handleCheckUpdate}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 font-semibold inline-flex items-center gap-1 hover:bg-indigo-100/60"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                      <span>{checkingUpdate ? 'Buscando...' : 'Buscar na Nuvem'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {apkUpdate ? (
+                  <div className="space-y-2">
+                    <div className="text-slate-700 dark:text-slate-300">
+                      <strong className="text-indigo-800 dark:text-indigo-200">v{apkUpdate.version}</strong> · {apkUpdate.message}
+                    </div>
+                    <a
+                      href={apkUpdate.downloadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full min-h-[38px] px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <CloudDownload className="w-4 h-4" />
+                      <span>Baixar APK v{apkUpdate.version} na Nuvem</span>
+                    </a>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    {checkFeedback || 'Toque em "Buscar na Nuvem" para verificar se há uma nova versão do aplicativo.'}
+                  </p>
+                )}
+
+                {apkUpdate && checkFeedback && (
+                  <p className="text-[11px] text-indigo-700 dark:text-indigo-300 font-medium">
+                    {checkFeedback}
+                  </p>
+                )}
+              </div>
+            )}
 
             <button
               type="button"

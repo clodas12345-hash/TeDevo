@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { User, RecurringItem, Debt } from '../types';
-import { Calendar as CalendarIcon, Plus, Sparkles, Clock, CreditCard, X } from 'lucide-react';
+import { phonesMatch } from '../utils/phone';
+import { Calendar as CalendarIcon, Plus, Clock, CreditCard, X } from 'lucide-react';
 
 interface RecurringPayload {
   title: string;
@@ -24,14 +25,14 @@ interface CalendarViewProps {
 }
 
 export function CalendarView({ currentUser, users, recurring, debts = [], onAddRecurring }: CalendarViewProps) {
-  const defaultOtherPhone = users.find(u => u.phone !== currentUser.phone)?.phone || currentUser.phone;
+  const defaultOtherPhone = users.find(u => !phonesMatch(u.phone, currentUser.phone))?.phone || currentUser.phone;
 
   const [showAdd, setShowAdd] = useState(false);
-  const [title, setTitle] = useState('Faxina Quinzenal');
-  const [amount, setAmount] = useState('150');
-  const [frequencyDays, setFrequencyDays] = useState('15');
+  const [title, setTitle] = useState('');
+  const [amount, setAmount] = useState('');
+  const [frequencyDays, setFrequencyDays] = useState('30');
   const [targetPhone, setTargetPhone] = useState(defaultOtherPhone);
-  const [description, setDescription] = useState('Faxina regular no apartamento, pago com até 30 dias.');
+  const [description, setDescription] = useState('');
 
   // Parcelado state inside Nova Recorrência
   const [isInstallment, setIsInstallment] = useState(false);
@@ -43,7 +44,7 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
   );
 
   const getUserName = (phone: string) => {
-    const u = users.find(user => user.phone === phone);
+    const u = users.find(user => phonesMatch(user.phone, phone));
     return u ? u.name : phone;
   };
 
@@ -88,7 +89,7 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
             <span>Calendário & Compromissos Recorrentes</span>
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Programe compromissos automáticos (como a faxina da diarista a cada 15 dias) e controle vencimentos.
+            Programe compromissos automáticos periódicos e acompanhe vencimentos e parcelas.
           </p>
         </div>
         <button
@@ -170,17 +171,17 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
           </h3>
         </div>
 
-        {debts.filter(d => (d.debtorPhone === currentUser.phone || d.creditorPhone === currentUser.phone) && d.dueDate && d.status !== 'settled').length === 0 ? (
+        {debts.filter(d => (phonesMatch(d.debtorPhone, currentUser.phone) || phonesMatch(d.creditorPhone, currentUser.phone)) && d.dueDate && d.status !== 'settled').length === 0 ? (
           <div className="p-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500">
             Nenhuma parcela ou conta pendente com vencimento agendado.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {debts
-              .filter(d => (d.debtorPhone === currentUser.phone || d.creditorPhone === currentUser.phone) && d.dueDate && d.status !== 'settled')
+              .filter(d => (phonesMatch(d.debtorPhone, currentUser.phone) || phonesMatch(d.creditorPhone, currentUser.phone)) && d.dueDate && d.status !== 'settled')
               .sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''))
               .map(debt => {
-                const isIOwe = debt.debtorPhone === currentUser.phone;
+                const isIOwe = phonesMatch(debt.debtorPhone, currentUser.phone);
                 const otherPhone = isIOwe ? debt.creditorPhone : debt.debtorPhone;
                 const otherName = getUserName(otherPhone);
 
@@ -282,6 +283,7 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
                 </label>
                 <input
                   type="text"
+                  placeholder="Ex: Aluguel, Academia, Serviços..."
                   value={title}
                   onChange={e => setTitle(e.target.value)}
                   className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white"
@@ -320,6 +322,7 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
                   <input
                     type="number"
                     step="0.01"
+                    placeholder="150.00"
                     value={amount}
                     onChange={e => setAmount(e.target.value)}
                     className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white tabular-nums font-bold"
@@ -465,6 +468,7 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
                 </label>
                 <textarea
                   rows={2}
+                  placeholder="Ex: Pagamento combinado todo mês..."
                   value={description}
                   onChange={e => setDescription(e.target.value)}
                   className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white"

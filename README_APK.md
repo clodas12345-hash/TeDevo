@@ -11,7 +11,7 @@ Todas as 6 permissões solicitadas já estão declaradas e configuradas em `andr
 1. **Agenda / Calendário**:
    - `android.permission.READ_CALENDAR`
    - `android.permission.WRITE_CALENDAR`
-   *(Permite adicionar lembretes de vencimento e pagamentos como a faxina quinzenal)*
+   *(Permite adicionar lembretes de vencimento e compromissos recorrentes)*
 
 2. **Notificações Push**:
    - `android.permission.POST_NOTIFICATIONS`
