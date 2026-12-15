@@ -36,54 +36,56 @@ export function AboutAppModal({ apkUpdate, onCheckApkUpdate, onClose }: AboutApp
   return (
     <>
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
+        className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm"
         onClick={onClose}
       >
         <div
-          className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden relative"
+          className="w-full max-w-md max-h-[90dvh] flex flex-col bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden relative"
           onClick={e => e.stopPropagation()}
         >
-          <div className="h-2 bg-gradient-to-r from-blue-600 via-emerald-500 to-teal-500" />
+          <div className="h-2 bg-gradient-to-r from-blue-600 via-emerald-500 to-teal-500 shrink-0" />
 
-          <div className="p-6 space-y-5">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3.5">
-                <button
-                  type="button"
-                  onClick={() => setExpandedLogo(true)}
-                  className="group relative w-16 h-16 rounded-2xl bg-white p-1.5 border border-slate-200 dark:border-slate-700 shadow-sm shrink-0 overflow-hidden cursor-zoom-in hover:scale-105 hover:border-blue-400 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                  title="Clique para ampliar a logo em tamanho real"
-                  aria-label="Ampliar logo do TeDevo"
-                >
-                  <img
-                    src={APP_LOGO}
-                    alt="Logo TeDevo"
-                    className="w-full h-full object-contain"
-                  />
-                  <span className="absolute bottom-1 right-1 w-5 h-5 rounded-md bg-slate-900/75 text-white flex items-center justify-center opacity-80 group-hover:opacity-100 transition-opacity">
-                    <ZoomIn className="w-3 h-3" />
-                  </span>
-                </button>
-                <div>
-                  <h3 className="text-xl font-bold text-slate-900 dark:text-white leading-tight">
-                    TeDevo
-                  </h3>
-                  <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mt-0.5">
-                    Controle de dívidas e contas entre família e amigos
-                  </p>
-                </div>
-              </div>
-
+          {/* Pinned Header */}
+          <div className="px-5 pt-4 pb-3 border-b border-slate-100 dark:border-slate-800 flex items-start justify-between gap-3 shrink-0 bg-white dark:bg-slate-900">
+            <div className="flex items-center gap-3.5">
               <button
                 type="button"
-                onClick={onClose}
-                aria-label="Fechar"
-                className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 flex items-center justify-center transition-colors shrink-0"
+                onClick={() => setExpandedLogo(true)}
+                className="group relative w-14 h-14 rounded-2xl bg-white p-1.5 border border-slate-200 dark:border-slate-700 shadow-sm shrink-0 overflow-hidden cursor-zoom-in hover:scale-105 hover:border-blue-400 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                title="Clique para ampliar a logo em tamanho real"
+                aria-label="Ampliar logo do TeDevo"
               >
-                <X className="w-5 h-5" />
+                <img
+                  src={APP_LOGO}
+                  alt="Logo TeDevo"
+                  className="w-full h-full object-contain"
+                />
+                <span className="absolute bottom-1 right-1 w-5 h-5 rounded-md bg-slate-900/75 text-white flex items-center justify-center opacity-80 group-hover:opacity-100 transition-opacity">
+                  <ZoomIn className="w-3 h-3" />
+                </span>
               </button>
+              <div>
+                <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-tight">
+                  TeDevo
+                </h3>
+                <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mt-0.5">
+                  Controle de dívidas e contas entre família e amigos
+                </p>
+              </div>
             </div>
 
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fechar"
+              className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* Scrollable Body */}
+          <div className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-4">
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
               O <strong>TeDevo</strong> serve para organizar empréstimos, contas divididas, parcelamentos e compromissos recorrentes direto pelo número de telefone, sem planilhas ou cobranças constrangedoras.
             </p>
@@ -166,13 +168,16 @@ export function AboutAppModal({ apkUpdate, onCheckApkUpdate, onClose }: AboutApp
                 )}
               </div>
             )}
+          </div>
 
+          {/* Pinned Footer */}
+          <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 shrink-0 bg-white dark:bg-slate-900">
             <button
               type="button"
               onClick={onClose}
               className="w-full min-h-[44px] py-2.5 bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white font-semibold rounded-xl text-xs sm:text-sm transition-colors flex items-center justify-center gap-2"
             >
-              <span>Entendi</span>
+              <span>Entendi / Fechar</span>
             </button>
           </div>
         </div>
