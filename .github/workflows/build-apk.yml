@@ -23,19 +23,19 @@ jobs:
           java-version: '17'
           cache: 'gradle'
 
-      - name: 3. Configurar Node.js (LTS 20)
+      - name: 3. Configurar Node.js (LTS 22)
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: 4. Instalar dependências npm
-        run: npm install --legacy-peer-deps
+        run: rm -f package-lock.json && npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: 5. Compilar aplicação Web (Vite)
         run: npm run build
 
       - name: 6. Sincronizar Capacitor Android com npx
-        run: npx @capacitor/cli sync android
+        run: npx cap sync android
 
       - name: 7. Conceder permissão de execução ao Gradle
         run: chmod +x android/gradlew

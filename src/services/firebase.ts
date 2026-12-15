@@ -1,4 +1,4 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, FirebaseOptions } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import {
   getFirestore,
@@ -15,7 +15,27 @@ import {
   getDocFromServer,
   Unsubscribe
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+type AppFirebaseConfig = FirebaseOptions & { firestoreDatabaseId: string };
+
+const firebaseConfigModules = import.meta.glob('../../firebase-applet-config.json', { eager: true }) as Record<
+  string,
+  { default?: AppFirebaseConfig } & AppFirebaseConfig
+>;
+const loadedFirebaseConfig: AppFirebaseConfig | undefined =
+  firebaseConfigModules['../../firebase-applet-config.json']?.default ||
+  (firebaseConfigModules['../../firebase-applet-config.json']?.projectId
+    ? firebaseConfigModules['../../firebase-applet-config.json']
+    : undefined);
+
+const firebaseConfig: AppFirebaseConfig = loadedFirebaseConfig || {
+  projectId: 'adept-figure-463322-r2',
+  appId: '1:743166930754:web:2c95524877bb09ee5c22db',
+  apiKey: 'AIzaSyAvDwqeL3mu-vghn5GKkabuLPChw23BAww',
+  authDomain: 'adept-figure-463322-r2.firebaseapp.com',
+  firestoreDatabaseId: 'ai-studio-tedevo-7d8a47a2-4f24-4141-88f5-257ff7ffff58',
+  storageBucket: 'adept-figure-463322-r2.firebasestorage.app',
+  messagingSenderId: '743166930754'
+};
 import {
   User,
   Debt,
@@ -31,7 +51,10 @@ import { normalizePhone, phonesMatch, isApkUpdateAdmin, ADMIN_APK_UPDATE_PHONE }
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(
+  app,
+  firebaseConfig.firestoreDatabaseId || 'ai-studio-tedevo-7d8a47a2-4f24-4141-88f5-257ff7ffff58'
+);
 
 export enum OperationType {
   CREATE = 'create',
