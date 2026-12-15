@@ -148,6 +148,7 @@ interface AppData {
   pushSubscriptions?: PushSubscriptionRecord[];
   autoReminderConfigs?: AutoReminderConfig[];
   reminderHistory?: Record<string, string>;
+  dueDateNotifiedKeys?: string[];
 }
 
 const initialData: AppData = {
@@ -1829,7 +1830,6 @@ async function runScheduledDebtReminders() {
       }
     }
 
-    // Re-read fresh data before saving so concurrent user deletions or phone changes are never overwritten
     if (allCreatedNotifs.length > 0) {
       const fresh = loadData();
       fresh.notifications = [...allCreatedNotifs, ...fresh.notifications];
@@ -1848,7 +1848,90 @@ async function runScheduledDebtReminders() {
   }
 }
 
+// Automatic Due Date Push Notification Worker (checks daily / hourly for debts due today)
+async function runDueDateNotifications() {
+  try {
+    const data = loadData();
+    const todayStr = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+    const dueDebts = data.debts.filter(d => d.dueDate === todayStr && d.amount > 0 && d.status === 'confirmed');
+    if (dueDebts.length === 0) return;
+
+    if (!data.dueDateNotifiedKeys) {
+      data.dueDateNotifiedKeys = [];
+    }
+
+    let modified = false;
+    const nowIso = new Date().toISOString();
+
+    for (const debt of dueDebts) {
+      const key = `${todayStr}:${debt.id}`;
+      if (data.dueDateNotifiedKeys.includes(key)) continue;
+
+      const creditorPhone = normalizePhone(debt.creditorPhone);
+      const debtorPhone = normalizePhone(debt.debtorPhone);
+      const creditorUser = data.users.find(u => normalizePhone(u.phone) === creditorPhone);
+      const debtorUser = data.users.find(u => normalizePhone(u.phone) === debtorPhone);
+      const creditorName = creditorUser?.name || 'Credor';
+      const debtorName = debtorUser?.name || 'Devedor';
+
+      const title = `⚠️ Vencimento Hoje: ${debt.description}`;
+      const msgDebtor = `Olá ${debtorName}, a sua dívida "${debt.description}" no valor de R$ ${debt.amount.toFixed(2)} vence hoje (${todayStr}) com ${creditorName}.`;
+      const msgCreditor = `A dívida de ${debtorName} ("${debt.description}") no valor de R$ ${debt.amount.toFixed(2)} vence hoje (${todayStr}).`;
+
+      // Notify Debtor
+      const notifDebtor: NotificationItem = {
+        id: `n_due_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        recipientPhone: debtorPhone,
+        senderPhone: creditorPhone,
+        type: 'payment_reminder',
+        title,
+        message: msgDebtor,
+        relatedId: debt.id,
+        read: false,
+        createdAt: nowIso
+      };
+      data.notifications.unshift(notifDebtor);
+      await sendWebPushToPhone(data, debtorPhone, {
+        title,
+        body: msgDebtor,
+        tag: `tedevo-due-${debt.id}`,
+        url: '/'
+      });
+
+      // Notify Creditor
+      const notifCreditor: NotificationItem = {
+        id: `n_due_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        recipientPhone: creditorPhone,
+        senderPhone: debtorPhone,
+        type: 'payment_reminder',
+        title,
+        message: msgCreditor,
+        relatedId: debt.id,
+        read: false,
+        createdAt: nowIso
+      };
+      data.notifications.unshift(notifCreditor);
+      await sendWebPushToPhone(data, creditorPhone, {
+        title,
+        body: msgCreditor,
+        tag: `tedevo-due-cred-${debt.id}`,
+        url: '/'
+      });
+
+      data.dueDateNotifiedKeys.push(key);
+      modified = true;
+    }
+
+    if (modified) {
+      saveData(data);
+    }
+  } catch (err) {
+    console.error('Error in due date notifications worker:', err);
+  }
+}
+
 setInterval(runScheduledDebtReminders, 60 * 1000);
+setInterval(runDueDateNotifications, 60 * 1000);
 
 // Vite middleware in dev
 if (process.env.NODE_ENV !== 'production') {

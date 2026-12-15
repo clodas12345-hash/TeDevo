@@ -101,25 +101,7 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
         </button>
       </div>
 
-      {/* Diarista Spotlight Card */}
-      <div className="bg-gradient-to-r from-teal-900 via-emerald-900 to-slate-900 rounded-3xl p-6 sm:p-8 text-white shadow-xl relative overflow-hidden">
-        <div className="absolute right-0 top-0 translate-x-6 -translate-y-6 w-48 h-48 bg-teal-500/10 rounded-full blur-2xl" />
-        <div className="flex items-start gap-4 relative z-10">
-          <div className="w-14 h-14 bg-white/10 backdrop-blur-md rounded-2xl flex items-center justify-center text-3xl shrink-0">
-            🧹
-          </div>
-          <div>
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-teal-500/20 rounded-full text-xs font-medium text-teal-300 mb-2">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Regra Especial: Diarista</span>
-            </div>
-            <h3 className="text-xl font-bold">Faxina do Apartamento a cada 15 dias</h3>
-            <p className="text-xs text-teal-100 mt-1 max-w-2xl leading-relaxed">
-              O aplicativo lembra automaticamente quando a faxina quinzenal é realizada (~R$ 150,00), com prazo estimado de pagamento em 30 dias para facilitar o fluxo de caixa da comunidade.
-            </p>
-          </div>
-        </div>
-      </div>
+
 
       {/* Recurring List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

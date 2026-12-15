@@ -183,10 +183,10 @@ export function AddDebtModal({ currentUser, users, onClose, onSuccess, initialVa
                 onChange={e => setCategory(e.target.value)}
                 className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               >
-                <option value="Serviços">Serviços / Diarista</option>
-                <option value="Alimentação">Alimentação / Jantar</option>
-                <option value="Transporte">Transporte / Uber</option>
-                <option value="Moradia">Moradia / Contas</option>
+                <option value="Serviços">Serviços</option>
+                <option value="Alimentação">Alimentação</option>
+                <option value="Transporte">Transporte</option>
+                <option value="Moradia">Moradia</option>
                 <option value="Geral">Outros / Geral</option>
               </select>
             </div>

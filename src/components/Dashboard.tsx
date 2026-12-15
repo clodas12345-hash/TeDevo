@@ -91,7 +91,7 @@ export function Dashboard({
                 </span>
               </div>
               <p className="text-xs text-slate-500 font-mono mt-0.5">
-                {currentUser.phone} • Contas sincronizadas e restauráveis pelo celular
+                {currentUser.phone}
               </p>
             </div>
           </div>
