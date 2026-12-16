@@ -376,10 +376,12 @@ export default function App() {
     }
   };
 
-  const fetchData = async () => {
+  const fetchData = async (silent = false) => {
     const seq = ++fetchSeqRef.current;
     const startedAtMutationVersion = mutationVersionRef.current;
-    setIsSyncing(true);
+    if (!silent) {
+      setIsSyncing(true);
+    }
     try {
       const data = await tedevoClient.getData();
 
@@ -398,7 +400,7 @@ export default function App() {
         console.error('Error fetching data:', err);
       }
     } finally {
-      if (seq === fetchSeqRef.current) {
+      if (!silent && seq === fetchSeqRef.current) {
         setIsSyncing(false);
       }
     }
@@ -424,7 +426,7 @@ export default function App() {
 
     const handleVisibilityOrFocus = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        fetchData();
+        fetchData(true);
       }
     };
     window.addEventListener('focus', handleVisibilityOrFocus);
@@ -435,7 +437,7 @@ export default function App() {
       CapacitorApp.addListener('appStateChange', ({ isActive }) => {
         if (isActive) {
           getPushPermissionStatus().then(setPushPermStatus).catch(() => {});
-          fetchData();
+          fetchData(true);
         }
       })
         .then(handle => {
@@ -485,13 +487,13 @@ export default function App() {
     if (!currentUser?.phone) return;
 
     registerPushSubscription(currentUser.phone);
-    fetchData();
+    fetchData(true);
 
     if (IS_OFFLINE_PREVIEW) return;
 
     const intervalId = setInterval(() => {
-      fetchData();
-    }, 20000);
+      fetchData(true);
+    }, 90000);
 
     return () => clearInterval(intervalId);
   }, [currentUser?.phone, currentUser?.id]);
@@ -525,7 +527,7 @@ export default function App() {
 
   useEffect(() => {
     if (currentUser?.phone) {
-      fetchData();
+      fetchData(true);
     }
   }, [activeTab]);
 
@@ -597,9 +599,31 @@ export default function App() {
   const handleMarkRead = async (notifId: string) => {
     try {
       await tedevoClient.markNotificationRead(notifId);
-      await fetchData();
+      await fetchData(true);
     } catch (err) {
       console.error('Error marking notification read:', err);
+    }
+  };
+
+  const handleDeleteNotification = async (notifId: string) => {
+    try {
+      setNotifications(prev => prev.filter(n => n.id !== notifId));
+      await tedevoClient.deleteNotification(notifId);
+      await fetchData(true);
+    } catch (err) {
+      console.error('Error deleting notification:', err);
+    }
+  };
+
+  const handleDeleteAllNotifications = async () => {
+    if (!currentUser?.phone) return;
+    try {
+      const cleanPhone = currentUser.phone;
+      setNotifications(prev => prev.filter(n => !phonesMatch(n.recipientPhone, cleanPhone)));
+      await tedevoClient.deleteAllNotifications(cleanPhone);
+      await fetchData(true);
+    } catch (err) {
+      console.error('Error deleting all notifications:', err);
     }
   };
 
@@ -614,6 +638,8 @@ export default function App() {
     amountMode?: 'total' | 'per_installment';
     firstDueDate?: string;
     role?: 'i_am_debtor' | 'i_am_creditor';
+    generateRetroactive?: boolean;
+    sendRetroactiveChargeNow?: boolean;
   }) => {
     if (!currentUser) return;
     try {
@@ -1082,6 +1108,8 @@ export default function App() {
           onCheckApkUpdate={handleCheckCloudApkUpdate}
           onClose={() => setShowNotifications(false)}
           onMarkRead={handleMarkRead}
+          onDeleteNotification={handleDeleteNotification}
+          onDeleteAllNotifications={handleDeleteAllNotifications}
           onGoToDebts={() => setActiveTab('debts')}
           onRespondProfileUpdate={handleRespondProfileUpdate}
           onRespondPhoneChange={handleRespondPhoneChange}

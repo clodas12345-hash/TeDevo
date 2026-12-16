@@ -48,6 +48,16 @@ import {
   AutoReminderConfig
 } from '../types';
 import { normalizePhone, phonesMatch, isApkUpdateAdmin, ADMIN_APK_UPDATE_PHONE } from '../utils/phone';
+import {
+  getLocalTodayIso,
+  isValidIsoDate,
+  addDaysIso,
+  addMonthsIso,
+  formatDateBr,
+  formatMonthYearBr,
+  buildRetroactivePeriodDates
+} from '../utils/date';
+import { formatBrl } from '../utils/currency';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -510,6 +520,25 @@ export const firebaseDbService = {
     }
   },
 
+  async lookupUserByPhone(rawPhone: string): Promise<User | null> {
+    const cleanPhone = normalizePhone(rawPhone);
+    if (!cleanPhone || cleanPhone.length < 8) return null;
+
+    try {
+      const usersSnap = await getDocs(query(collection(db, 'users'), limit(500)));
+      let matched: User | null = null;
+      usersSnap.forEach(d => {
+        const u = d.data() as User;
+        if (phonesMatch(u.phone, cleanPhone)) {
+          matched = sanitizeUser(u);
+        }
+      });
+      return matched;
+    } catch {
+      return null;
+    }
+  },
+
   async login(payload: { phone: string; pin: string; name?: string }): Promise<User & { authToken: string }> {
     const cleanPhone = normalizePhone(payload.phone);
     if (!cleanPhone || cleanPhone.length < 8) {
@@ -796,10 +825,18 @@ export const firebaseDbService = {
     description: string;
     category: string;
     dueDate?: string;
+    originDate?: string;
     sharedPhones?: string[];
     isInstallment?: boolean;
     installmentsCount?: number;
     installmentFrequency?: 'monthly' | 'biweekly';
+    isRetroactive?: boolean;
+    retroactiveMode?: 'single' | 'periodic';
+    retroactiveStartDate?: string;
+    retroactiveEndDate?: string;
+    retroactiveFrequency?: 'monthly' | 'biweekly' | 'weekly';
+    retroactiveAmountMode?: 'per_period' | 'total';
+    sendRetroactiveChargeNow?: boolean;
   }): Promise<Debt> {
     const cleanCreator = normalizePhone(debtData.creatorPhone);
     const cleanCreditor = normalizePhone(debtData.creditorPhone);
@@ -837,8 +874,42 @@ export const firebaseDbService = {
       debtTargets.push({ debtor: cleanDebtor, shareAmount: totalAmount });
     }
 
+    const todayStr = getLocalTodayIso();
+    const isRetroPeriodic =
+      Boolean(debtData.isRetroactive) && debtData.retroactiveMode === 'periodic';
+
+    let retroPeriodDates: string[] = [];
+    if (isRetroPeriodic) {
+      const startIso = isValidIsoDate(debtData.retroactiveStartDate)
+        ? debtData.retroactiveStartDate
+        : isValidIsoDate(debtData.originDate)
+          ? debtData.originDate
+          : todayStr;
+      const endIso = isValidIsoDate(debtData.retroactiveEndDate)
+        ? debtData.retroactiveEndDate
+        : todayStr;
+      const built = buildRetroactivePeriodDates(
+        startIso,
+        endIso,
+        debtData.retroactiveFrequency || 'monthly',
+        60
+      );
+      if (built.dates.length === 0) {
+        throw new Error('Informe um período retroativo válido (data inicial até a data final).');
+      }
+      retroPeriodDates = built.dates;
+    }
+
+    const resolvedOriginDate = isValidIsoDate(debtData.originDate)
+      ? debtData.originDate
+      : isRetroPeriodic && retroPeriodDates.length > 0
+        ? retroPeriodDates[0]
+        : isValidIsoDate(debtData.dueDate) && debtData.dueDate < todayStr
+          ? debtData.dueDate
+          : todayStr;
+
     const count =
-      debtData.isInstallment && Number(debtData.installmentsCount) > 1
+      !isRetroPeriodic && debtData.isInstallment && Number(debtData.installmentsCount) > 1
         ? Math.min(Math.max(2, Number(debtData.installmentsCount)), 48)
         : 1;
 
@@ -854,7 +925,6 @@ export const firebaseDbService = {
 
       const createdAll: Debt[] = [];
       const nowIso = new Date().toISOString();
-      const todayStr = nowIso.split('T')[0];
 
       for (const target of debtTargets) {
         const debtorKey = target.debtor;
@@ -863,23 +933,94 @@ export const firebaseDbService = {
           phonesMatch(debtorKey, cleanCreator) || phonesMatch(cleanCreditor, cleanCreator);
         const splitSuffix = isSplitPlan ? ` (1/${splitParticipants.length} da divisão)` : '';
 
-        if (count > 1) {
+        if (isRetroPeriodic) {
+          const periodCount = retroPeriodDates.length;
+          const parentInstallmentId = periodCount > 1 ? safeId('retro') : undefined;
+          const divideTotal = debtData.retroactiveAmountMode === 'total' && periodCount > 1;
+          const basePeriodAmount = divideTotal
+            ? Math.floor((targetAmount / periodCount) * 100) / 100
+            : Number(targetAmount.toFixed(2));
+          const remainder = divideTotal
+            ? Math.round((targetAmount - basePeriodAmount * periodCount) * 100) / 100
+            : 0;
+          const targetDebts: Debt[] = [];
+          let totalGeneratedForDebtor = 0;
+
+          for (let i = 0; i < periodCount; i++) {
+            const periodDueDate = retroPeriodDates[i];
+            const periodAmount =
+              divideTotal && i === periodCount - 1
+                ? Number((basePeriodAmount + remainder).toFixed(2))
+                : basePeriodAmount;
+            totalGeneratedForDebtor += periodAmount;
+
+            const newId = safeId(`d_ret_${i + 1}`);
+            const refLabel =
+              periodCount > 1
+                ? ` (${formatMonthYearBr(periodDueDate)} · ${i + 1}/${periodCount})`
+                : ` (${formatDateBr(periodDueDate)})`;
+
+            const newDebtItem: Debt = stripUndefined({
+              id: newId,
+              creatorPhone: cleanCreator,
+              creditorPhone: cleanCreditor,
+              debtorPhone: debtorKey,
+              amount: periodAmount,
+              originalAmount: periodAmount,
+              description: `${debtData.description}${splitSuffix}${refLabel}`.slice(0, 500),
+              category: debtData.category || 'Geral',
+              date: resolvedOriginDate,
+              dueDate: periodDueDate,
+              status: isAutoConfirmed ? 'confirmed' : 'pending_confirmation',
+              sharedPhones: cleanSharedRaw.slice(0, 30),
+              installmentNumber: periodCount > 1 ? i + 1 : undefined,
+              totalInstallments: periodCount > 1 ? periodCount : undefined,
+              parentInstallmentId
+            });
+
+            await setDoc(
+              doc(db, 'debts', newId),
+              stripUndefined({
+                ...newDebtItem,
+                createdAt: nowIso
+              })
+            );
+
+            targetDebts.push(newDebtItem);
+            createdAll.push(newDebtItem);
+          }
+
+          if (debtorKey && !phonesMatch(debtorKey, cleanCreator)) {
+            const sendChargePush =
+              debtData.sendRetroactiveChargeNow !== false && phonesMatch(cleanCreditor, cleanCreator);
+            const notifId = safeId('n');
+            const notif: NotificationItem = {
+              id: notifId,
+              recipientPhone: debtorKey,
+              senderPhone: cleanCreator,
+              type: sendChargePush ? 'payment_reminder' : 'debt_request',
+              title: sendChargePush ? 'Cobrança Retroativa Registrada ⏰' : 'Conta Antiga Registrada',
+              message: `${creditorName} gerou ${periodCount} ${periodCount === 1 ? 'cobrança retroativa' : 'cobranças retroativas'} de "${debtData.description}${splitSuffix}" (conta de ${formatDateBr(resolvedOriginDate)}) somando R$ ${formatBrl(totalGeneratedForDebtor)}.`,
+              relatedId: targetDebts[0].id,
+              read: false,
+              createdAt: nowIso
+            };
+            await setDoc(doc(db, 'notifications', notifId), notif);
+          }
+        } else if (count > 1) {
           const parentInstallmentId = safeId('inst');
           const baseInstAmount = Math.floor((targetAmount / count) * 100) / 100;
           const remainder = Math.round((targetAmount - baseInstAmount * count) * 100) / 100;
-          const baseDate = debtData.dueDate
-            ? new Date(debtData.dueDate + 'T00:00:00')
-            : new Date(Date.now() + 30 * 86400000);
+          const baseDateStr = isValidIsoDate(debtData.dueDate)
+            ? debtData.dueDate
+            : todayStr;
           const targetDebts: Debt[] = [];
 
           for (let i = 1; i <= count; i++) {
-            const instDate = new Date(baseDate);
-            if (debtData.installmentFrequency === 'biweekly') {
-              instDate.setDate(instDate.getDate() + (i - 1) * 15);
-            } else {
-              instDate.setMonth(instDate.getMonth() + (i - 1));
-            }
-            const instDueDateStr = instDate.toISOString().split('T')[0];
+            const instDueDateStr =
+              debtData.installmentFrequency === 'biweekly'
+                ? addDaysIso(baseDateStr, (i - 1) * 15)
+                : addMonthsIso(baseDateStr, i - 1);
             const instAmount =
               i === count ? Number((baseInstAmount + remainder).toFixed(2)) : baseInstAmount;
 
@@ -893,7 +1034,7 @@ export const firebaseDbService = {
               originalAmount: instAmount,
               description: `${debtData.description}${splitSuffix} (${i}/${count})`.slice(0, 500),
               category: debtData.category || 'Geral',
-              date: todayStr,
+              date: resolvedOriginDate,
               dueDate: instDueDateStr,
               status: isAutoConfirmed ? 'confirmed' : 'pending_confirmation',
               sharedPhones: cleanSharedRaw.slice(0, 30),
@@ -915,14 +1056,21 @@ export const firebaseDbService = {
           }
 
           if (debtorKey && !phonesMatch(debtorKey, cleanCreator)) {
+            const isRetro = resolvedOriginDate < todayStr || baseDateStr < todayStr;
+            const sendChargePush =
+              isRetro &&
+              debtData.sendRetroactiveChargeNow !== false &&
+              phonesMatch(cleanCreditor, cleanCreator);
             const notifId = safeId('n');
             const notif: NotificationItem = {
               id: notifId,
               recipientPhone: debtorKey,
               senderPhone: cleanCreator,
-              type: 'debt_request',
-              title: 'Nova Compra Parcelada Registrada',
-              message: `${creditorName} registrou uma conta parcelada em ${count}x de R$ ${(targetAmount / count).toFixed(2)} (${debtData.description}${splitSuffix}) com você.`,
+              type: sendChargePush ? 'payment_reminder' : 'debt_request',
+              title: sendChargePush
+                ? 'Cobrança Parcelada Retroativa ⏰'
+                : 'Nova Compra Parcelada Registrada',
+              message: `${creditorName} registrou uma conta ${isRetro ? `antiga (${formatDateBr(resolvedOriginDate)}) ` : ''}parcelada em ${count}x de R$ ${formatBrl(targetAmount / count)} (${debtData.description}${splitSuffix}) com você.`,
               relatedId: targetDebts[0].id,
               read: false,
               createdAt: nowIso
@@ -931,8 +1079,7 @@ export const firebaseDbService = {
           }
         } else {
           const newId = safeId('d');
-          const defaultDueDate =
-            debtData.dueDate || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
+          const resolvedDueDate = isValidIsoDate(debtData.dueDate) ? debtData.dueDate : undefined;
           const newDebt: Debt = stripUndefined({
             id: newId,
             creatorPhone: cleanCreator,
@@ -942,8 +1089,8 @@ export const firebaseDbService = {
             originalAmount: targetAmount,
             description: `${debtData.description}${splitSuffix}`.slice(0, 500),
             category: debtData.category || 'Geral',
-            date: todayStr,
-            dueDate: defaultDueDate,
+            date: resolvedOriginDate,
+            dueDate: resolvedDueDate,
             status: isAutoConfirmed ? 'confirmed' : 'pending_confirmation',
             sharedPhones: cleanSharedRaw.slice(0, 30)
           });
@@ -958,14 +1105,29 @@ export const firebaseDbService = {
           createdAll.push(newDebt);
 
           if (debtorKey && !phonesMatch(debtorKey, cleanCreator)) {
+            const isPastDue = Boolean(resolvedDueDate && resolvedDueDate < todayStr);
+            const isRetro =
+              Boolean(debtData.isRetroactive) ||
+              resolvedOriginDate < todayStr ||
+              isPastDue;
+            const sendChargePush =
+              isRetro &&
+              debtData.sendRetroactiveChargeNow !== false &&
+              phonesMatch(cleanCreditor, cleanCreator);
             const notifId = safeId('n');
             const notif: NotificationItem = {
               id: notifId,
               recipientPhone: debtorKey,
               senderPhone: cleanCreator,
-              type: 'debt_request',
-              title: isSplitPlan ? 'Conta Dividida Registrada' : 'Nova Dívida Registrada',
-              message: `${creditorName} registrou que você deve R$ ${targetAmount.toFixed(2)} (${debtData.description}${splitSuffix}).`,
+              type: sendChargePush ? 'payment_reminder' : 'debt_request',
+              title: sendChargePush
+                ? 'Cobrança Retroativa de Conta Antiga ⏰'
+                : isSplitPlan
+                  ? 'Conta Dividida Registrada'
+                  : 'Nova Dívida Registrada',
+              message: isRetro
+                ? `${creditorName} cobrou uma conta antiga de ${formatDateBr(resolvedOriginDate)} (${debtData.description}${splitSuffix}) no valor de R$ ${formatBrl(targetAmount)}${isPastDue && resolvedDueDate ? ` — vencida em ${formatDateBr(resolvedDueDate)}` : ''}.`
+                : `${creditorName} registrou que você deve R$ ${formatBrl(targetAmount)} (${debtData.description}${splitSuffix}).`,
               relatedId: newDebt.id,
               read: false,
               createdAt: nowIso
@@ -977,6 +1139,9 @@ export const firebaseDbService = {
 
       return createdAll[0];
     } catch (err) {
+      if (err instanceof Error && err.message.includes('período retroativo')) {
+        throw err;
+      }
       handleFirestoreError(err, OperationType.CREATE, 'debts');
     }
   },
@@ -1020,7 +1185,7 @@ export const firebaseDbService = {
         senderPhone: cleanUser,
         type: status === 'confirmed' ? 'debt_confirmed' : 'rejected',
         title: status === 'confirmed' ? 'Dívida Confirmada! ✅' : 'Dívida Recusada ❌',
-        message: `${userName} ${status === 'confirmed' ? 'confirmou' : 'recusou'} a dívida "${current.description}" (R$ ${current.amount.toFixed(2)}).`,
+        message: `${userName} ${status === 'confirmed' ? 'confirmou' : 'recusou'} a dívida "${current.description}" (R$ ${formatBrl(current.amount)}).`,
         relatedId: debtId,
         read: false,
         createdAt: new Date().toISOString()
@@ -1098,7 +1263,7 @@ export const firebaseDbService = {
         senderPhone: payerPhone,
         type: 'payment_received',
         title: 'Pagamento Recebido! 💸',
-        message: `${payerName} efetuou um pagamento de R$ ${amount.toFixed(2)} (${payment.note || 'Quitação/Abatimento'}).`,
+        message: `${payerName} efetuou um pagamento de R$ ${formatBrl(amount)} (${payment.note || 'Quitação/Abatimento'}).`,
         relatedId: newId,
         read: false,
         createdAt: nowIso
@@ -1126,6 +1291,34 @@ export const firebaseDbService = {
     }
   },
 
+  async deleteNotification(notifId: string): Promise<{ success: boolean }> {
+    try {
+      await deleteDoc(doc(db, 'notifications', notifId));
+      return { success: true };
+    } catch {
+      return { success: false };
+    }
+  },
+
+  async deleteAllNotifications(userPhone: string): Promise<{ deletedCount: number }> {
+    const clean = normalizePhone(userPhone);
+    if (!clean) return { deletedCount: 0 };
+    try {
+      const snap = await getDocs(query(collection(db, 'notifications'), limit(500)));
+      const deletePromises: Promise<void>[] = [];
+      snap.forEach(d => {
+        const data = d.data() as NotificationItem;
+        if (phonesMatch(data.recipientPhone, clean)) {
+          deletePromises.push(deleteDoc(doc(db, 'notifications', d.id)));
+        }
+      });
+      await Promise.all(deletePromises);
+      return { deletedCount: deletePromises.length };
+    } catch {
+      return { deletedCount: 0 };
+    }
+  },
+
   async addRecurring(payload: {
     title: string;
     amount: number;
@@ -1138,17 +1331,23 @@ export const firebaseDbService = {
     amountMode?: 'total' | 'per_installment';
     firstDueDate?: string;
     role?: 'i_am_debtor' | 'i_am_creditor';
+    generateRetroactive?: boolean;
+    sendRetroactiveChargeNow?: boolean;
   }): Promise<RecurringItem> {
     const cleanCreator = normalizePhone(payload.creatorPhone);
     const cleanTarget = normalizePhone(payload.targetPhone);
     const freq = Math.max(1, Number(payload.frequencyDays) || 30);
     const numAmount = Math.max(0, Number(payload.amount) || 0);
-    const baseDate = payload.firstDueDate
-      ? new Date(payload.firstDueDate + 'T00:00:00')
-      : new Date(Date.now() + freq * 86400000);
-    const baseDateStr = baseDate.toISOString().split('T')[0];
+    const todayStr = getLocalTodayIso();
+    const baseDateStr = isValidIsoDate(payload.firstDueDate)
+      ? payload.firstDueDate
+      : addDaysIso(todayStr, freq);
     const nowIso = new Date().toISOString();
     const recId = safeId('rec');
+    const itemRole: 'i_am_debtor' | 'i_am_creditor' =
+      payload.role === 'i_am_creditor' ? 'i_am_creditor' : 'i_am_debtor';
+    const creditorPhone = itemRole === 'i_am_creditor' ? cleanCreator : cleanTarget;
+    const debtorPhone = itemRole === 'i_am_creditor' ? cleanTarget : cleanCreator;
 
     try {
       if (payload.isInstallment) {
@@ -1164,8 +1363,6 @@ export const firebaseDbService = {
         const displayPerInstallment = isTotalMode
           ? Number((totalAmount / count).toFixed(2))
           : numAmount;
-        const itemRole: 'i_am_debtor' | 'i_am_creditor' =
-          payload.role === 'i_am_creditor' ? 'i_am_creditor' : 'i_am_debtor';
 
         const rec: RecurringItem = stripUndefined({
           id: recId,
@@ -1191,17 +1388,13 @@ export const firebaseDbService = {
         );
 
         const parentInstallmentId = safeId('rec_inst');
-        const creditorPhone = itemRole === 'i_am_creditor' ? cleanCreator : cleanTarget;
-        const debtorPhone = itemRole === 'i_am_creditor' ? cleanTarget : cleanCreator;
+        const originDateStr = baseDateStr < todayStr ? baseDateStr : todayStr;
 
         for (let i = 1; i <= count; i++) {
-          const instDate = new Date(baseDate);
-          if (freq === 30) {
-            instDate.setMonth(instDate.getMonth() + (i - 1));
-          } else {
-            instDate.setDate(instDate.getDate() + (i - 1) * freq);
-          }
-          const instDueDateStr = instDate.toISOString().split('T')[0];
+          const instDueDateStr =
+            freq === 30
+              ? addMonthsIso(baseDateStr, i - 1)
+              : addDaysIso(baseDateStr, (i - 1) * freq);
           const instAmount =
             i === count ? Number((baseInstAmount + remainder).toFixed(2)) : baseInstAmount;
 
@@ -1215,7 +1408,7 @@ export const firebaseDbService = {
             originalAmount: instAmount,
             description: `${payload.title} (${i}/${count})`.slice(0, 500),
             category: 'Recorrência Parcelada',
-            date: nowIso.split('T')[0],
+            date: originDateStr,
             dueDate: instDueDateStr,
             status: 'confirmed',
             sharedPhones: [],
@@ -1243,14 +1436,18 @@ export const firebaseDbService = {
             }
           });
 
+          const isRetro = baseDateStr < todayStr;
+          const sendChargePush = isRetro && payload.sendRetroactiveChargeNow !== false;
           const notifId = safeId('n');
           const notif: NotificationItem = {
             id: notifId,
             recipientPhone: debtorPhone,
             senderPhone: cleanCreator,
-            type: 'debt_request',
-            title: 'Novo Compromisso Parcelado Agendado',
-            message: `${creditorName} agendou "${payload.title}" em ${count}x de R$ ${displayPerInstallment.toFixed(2)} (a cada ${freq} dias).`,
+            type: sendChargePush ? 'payment_reminder' : 'debt_request',
+            title: sendChargePush
+              ? 'Cobrança Parcelada Retroativa ⏰'
+              : 'Novo Compromisso Parcelado Agendado',
+            message: `${creditorName} ${isRetro ? `registrou a conta antiga "${payload.title}" (início em ${formatDateBr(baseDateStr)})` : `agendou "${payload.title}"`} em ${count}x de R$ ${formatBrl(displayPerInstallment)} (a cada ${freq} dias).`,
             relatedId: recId,
             read: false,
             createdAt: nowIso
@@ -1261,6 +1458,20 @@ export const firebaseDbService = {
         return rec;
       }
 
+      let resolvedNextDueDate = baseDateStr;
+      let retroDates: string[] = [];
+
+      if (payload.generateRetroactive && baseDateStr <= todayStr) {
+        const built = buildRetroactivePeriodDates(
+          baseDateStr,
+          todayStr,
+          freq === 30 ? 'monthly' : freq,
+          60
+        );
+        retroDates = built.dates;
+        resolvedNextDueDate = built.nextDateAfterEnd;
+      }
+
       const rec: RecurringItem = stripUndefined({
         id: recId,
         title: payload.title.slice(0, 120),
@@ -1268,8 +1479,9 @@ export const firebaseDbService = {
         creatorPhone: cleanCreator,
         targetPhone: cleanTarget,
         frequencyDays: freq,
-        nextDueDate: baseDateStr,
-        description: (payload.description || '').slice(0, 500)
+        nextDueDate: resolvedNextDueDate,
+        description: (payload.description || '').slice(0, 500),
+        role: payload.generateRetroactive ? itemRole : undefined
       });
 
       await setDoc(
@@ -1279,6 +1491,74 @@ export const firebaseDbService = {
           createdAt: nowIso
         })
       );
+
+      if (retroDates.length > 0 && numAmount > 0) {
+        const parentRetroId = retroDates.length > 1 ? safeId('rec_ret') : undefined;
+        for (let i = 0; i < retroDates.length; i++) {
+          const periodDue = retroDates[i];
+          const debtId = safeId(`d_recret_${i + 1}`);
+          const suffix =
+            retroDates.length > 1
+              ? ` (${formatMonthYearBr(periodDue)} · ${i + 1}/${retroDates.length})`
+              : ` (${formatDateBr(periodDue)})`;
+          const debtRecord: Debt = stripUndefined({
+            id: debtId,
+            creatorPhone: cleanCreator,
+            creditorPhone,
+            debtorPhone,
+            amount: numAmount,
+            originalAmount: numAmount,
+            description: `${payload.title}${suffix}`.slice(0, 500),
+            category: 'Cobrança Retroativa',
+            date: baseDateStr,
+            dueDate: periodDue,
+            status: 'confirmed',
+            sharedPhones: [],
+            installmentNumber: retroDates.length > 1 ? i + 1 : undefined,
+            totalInstallments: retroDates.length > 1 ? retroDates.length : undefined,
+            parentInstallmentId: parentRetroId
+          });
+
+          await setDoc(
+            doc(db, 'debts', debtId),
+            stripUndefined({
+              ...debtRecord,
+              createdAt: nowIso
+            })
+          );
+        }
+
+        if (
+          debtorPhone &&
+          !phonesMatch(debtorPhone, cleanCreator) &&
+          payload.sendRetroactiveChargeNow !== false
+        ) {
+          const usersSnap = await getDocs(query(collection(db, 'users'), limit(500)));
+          let creditorName = 'Alguém';
+          usersSnap.forEach(d => {
+            const u = d.data() as User;
+            if (phonesMatch(u.phone, creditorPhone)) {
+              creditorName = u.name;
+            }
+          });
+
+          const totalRetro = Number((numAmount * retroDates.length).toFixed(2));
+          const notifId = safeId('n');
+          const notif: NotificationItem = {
+            id: notifId,
+            recipientPhone: debtorPhone,
+            senderPhone: cleanCreator,
+            type: 'payment_reminder',
+            title: 'Cobrança Retroativa Gerada ⏰',
+            message: `${creditorName} cadastrou a recorrência antiga "${payload.title}" (desde ${formatDateBr(baseDateStr)}) e gerou ${retroDates.length} ${retroDates.length === 1 ? 'cobrança retroativa' : 'cobranças retroativas'} somando R$ ${formatBrl(totalRetro)}.`,
+            relatedId: recId,
+            read: false,
+            createdAt: nowIso
+          };
+          await setDoc(doc(db, 'notifications', notifId), notif);
+        }
+      }
+
       return rec;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `recurring/${recId}`);
@@ -1946,8 +2226,8 @@ export const firebaseDbService = {
         const firstDesc = debtorDebts[0].description;
         const body =
           debtorDebts.length === 1
-            ? `${creditorName} lembrou da dívida "${firstDesc}" no valor de R$ ${totalPending.toFixed(2)}.`
-            : `${creditorName} enviou um lembrete: ${debtorDebts.length} dívidas pendentes somando R$ ${totalPending.toFixed(2)}.`;
+            ? `${creditorName} lembrou da dívida "${firstDesc}" no valor de R$ ${formatBrl(totalPending)}.`
+            : `${creditorName} enviou um lembrete: ${debtorDebts.length} dívidas pendentes somando R$ ${formatBrl(totalPending)}.`;
 
         const nId = safeId('n_rem');
         const notif: NotificationItem = {

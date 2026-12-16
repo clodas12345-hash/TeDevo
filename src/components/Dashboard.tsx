@@ -4,6 +4,7 @@ import { KpiTopic } from './TopicDetailModal';
 import { UserAvatar } from './UserAvatar';
 import { SyncStatusInfo, tedevoClient } from '../services/tedevoClient';
 import { phonesMatch, isApkUpdateAdmin } from '../utils/phone';
+import { formatBrl } from '../utils/currency';
 import {
   ArrowUpRight,
   ArrowDownLeft,
@@ -209,12 +210,12 @@ export function Dashboard({
                   <button
                     type="button"
                     onClick={() => onManualSync?.()}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 transition-colors"
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0"
                     title="Sincronizado em tempo real com Firebase Firestore. Toque para atualizar."
                   >
-                    <Cloud className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                    <span>{isSyncing ? 'Sincronizando Firebase...' : 'Firebase Nuvem'}</span>
-                    <RefreshCw className={`w-2.5 h-2.5 ml-0.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                    <Cloud className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>Firebase Nuvem</span>
+                    <RefreshCw className={`w-2.5 h-2.5 ml-0.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
                   </button>
                 ) : isLocalFallback ? (
                   <button
@@ -548,7 +549,7 @@ export function Dashboard({
               </div>
             </div>
             <div className="text-3xl font-black text-red-600 dark:text-red-400 tabular-nums">
-              R$ {totalIOwe.toFixed(2)}
+              R$ {formatBrl(totalIOwe)}
             </div>
             <p className="text-xs text-slate-500 mt-2">
               {myConfirmedDebts.length} {myConfirmedDebts.length === 1 ? 'conta ativa' : 'contas ativas'} pendentes de acerto
@@ -577,7 +578,7 @@ export function Dashboard({
               </div>
             </div>
             <div className="text-3xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-              R$ {totalOwedToMe.toFixed(2)}
+              R$ {formatBrl(totalOwedToMe)}
             </div>
             <p className="text-xs text-slate-500 mt-2">
               {othersOweMe.length} {othersOweMe.length === 1 ? 'pessoa te deve' : 'pessoas te devem'}
@@ -606,7 +607,7 @@ export function Dashboard({
               </div>
             </div>
             <div className="text-3xl font-black tabular-nums text-blue-600 dark:text-blue-400">
-              {netBalance >= 0 ? `+ R$ ${netBalance.toFixed(2)}` : `- R$ ${Math.abs(netBalance).toFixed(2)}`}
+              {netBalance >= 0 ? `+ R$ ${formatBrl(netBalance)}` : `- R$ ${formatBrl(Math.abs(netBalance))}`}
             </div>
             <p className="text-xs text-slate-500 mt-2">
               {netBalance >= 0 ? 'Você tem saldo positivo geral' : 'Você está devendo no total geral'}
@@ -691,7 +692,7 @@ export function Dashboard({
                         isIOwe ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'
                       }`}
                     >
-                      R$ {debt.amount.toFixed(2)}
+                      R$ {formatBrl(debt.amount)}
                     </div>
                     <span
                       className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-medium ${
@@ -759,7 +760,7 @@ export function Dashboard({
 
                   <div className="text-right shrink-0">
                     <div className="text-sm font-bold text-teal-600 dark:text-teal-400 tabular-nums">
-                      R$ {pay.amount.toFixed(2)}
+                      R$ {formatBrl(pay.amount)}
                     </div>
                     <span className="text-[10px] text-slate-400">
                       {isMyPayment ? 'Você pagou' : isMyReceipt ? 'Você recebeu' : 'Registrado'}

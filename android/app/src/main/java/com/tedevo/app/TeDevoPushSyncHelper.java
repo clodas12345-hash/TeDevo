@@ -1,6 +1,7 @@
 package com.tedevo.app;
 
 import android.Manifest;
+import android.app.AlarmManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -11,7 +12,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.util.Log;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -23,7 +29,10 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -40,9 +49,26 @@ public final class TeDevoPushSyncHelper {
     private static final String KEY_DATABASE_ID = "firebase_database_id";
     private static final String KEY_API_KEY = "firebase_api_key";
     private static final String KEY_PUSHED_IDS = "pushed_notif_ids";
+    private static final String KEY_BATTERY_PROMPTED = "battery_opt_prompted";
 
     private static final int JOB_ID_PERIODIC = 9001;
     private static final int JOB_ID_SOON = 9002;
+    private static final int ALARM_REQ_CODE = 9010;
+    private static final long ALARM_INTERVAL_MS = 45 * 1000L;
+
+    private static final class PendingNotifCandidate {
+        final String id;
+        final String title;
+        final String message;
+        final String createdAt;
+
+        PendingNotifCandidate(String id, String title, String message, String createdAt) {
+            this.id = id;
+            this.title = title;
+            this.message = message;
+            this.createdAt = createdAt;
+        }
+    }
 
     private TeDevoPushSyncHelper() {}
 
@@ -62,6 +88,7 @@ public final class TeDevoPushSyncHelper {
                     channel.enableVibration(true);
                     channel.enableLights(true);
                     channel.setShowBadge(true);
+                    channel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
                     manager.createNotificationChannel(channel);
                 }
             }
@@ -112,18 +139,31 @@ public final class TeDevoPushSyncHelper {
         );
 
         int smallIcon = R.drawable.ic_stat_tedevo;
+        Bitmap largeIcon = null;
+        try {
+            largeIcon = BitmapFactory.decodeResource(
+                context.getResources(),
+                R.drawable.tedevo_official_logo
+            );
+        } catch (Exception ignored) {
+        }
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(smallIcon)
-            .setColor(0xFF059669)
+            .setColor(0xFF0A47A9)
             .setContentTitle(safeTitle)
             .setContentText(safeBody)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(contentIntent);
+
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon);
+        }
 
         try {
             NotificationManagerCompat.from(context).notify(notifId, builder.build());
@@ -131,6 +171,27 @@ public final class TeDevoPushSyncHelper {
         } catch (SecurityException ex) {
             Log.w(TAG, "SecurityException posting notification", ex);
             return false;
+        }
+    }
+
+    public static void requestBatteryOptimizationOnce(Context context) {
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        try {
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            if (pm != null && pm.isIgnoringBatteryOptimizations(context.getPackageName())) {
+                return;
+            }
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            if (prefs.getBoolean(KEY_BATTERY_PROMPTED, false)) {
+                return;
+            }
+            prefs.edit().putBoolean(KEY_BATTERY_PROMPTED, true).apply();
+
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + context.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+        } catch (Exception ignored) {
         }
     }
 
@@ -166,7 +227,6 @@ public final class TeDevoPushSyncHelper {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         Set<String> existing = new HashSet<>(prefs.getStringSet(KEY_PUSHED_IDS, new HashSet<String>()));
         existing.addAll(ids);
-        // Keep bounded to avoid unbounded preference growth
         if (existing.size() > 400) {
             Set<String> trimmed = new HashSet<>();
             int count = 0;
@@ -186,14 +246,72 @@ public final class TeDevoPushSyncHelper {
         return phone != null && !phone.isEmpty();
     }
 
+    private static PendingIntent buildAlarmPendingIntent(Context context) {
+        Intent alarmIntent = new Intent(context, TeDevoPushAlarmReceiver.class);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        return PendingIntent.getBroadcast(context, ALARM_REQ_CODE, alarmIntent, flags);
+    }
+
+    private static void scheduleNextAlarm(Context context, long delayMs) {
+        if (context == null || !hasSavedUser(context)) return;
+        try {
+            AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            if (alarmManager == null) return;
+
+            PendingIntent pendingIntent = buildAlarmPendingIntent(context);
+            long triggerAt = System.currentTimeMillis() + Math.max(20_000L, delayMs);
+
+            boolean canUseExact = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                canUseExact = alarmManager.canScheduleExactAlarms();
+            }
+
+            if (canUseExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAt,
+                    pendingIntent
+                );
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAt,
+                    pendingIntent
+                );
+            } else {
+                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent);
+            }
+        } catch (SecurityException secEx) {
+            try {
+                AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+                if (alarmManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        System.currentTimeMillis() + Math.max(20_000L, delayMs),
+                        buildAlarmPendingIntent(context)
+                    );
+                }
+            } catch (Exception ignored) {
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     public static void scheduleBackgroundSync(Context context, boolean alsoScheduleSoon) {
         if (context == null || !hasSavedUser(context)) return;
+
+        // 1. Reliable Doze-aware AlarmManager loop (works even with APK closed from recents)
+        scheduleNextAlarm(context, alsoScheduleSoon ? ALARM_INTERVAL_MS : 120_000L);
+
+        // 2. JobScheduler safety net (15 min periodic + soon fallback)
         JobScheduler scheduler = (JobScheduler) context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         if (scheduler == null) return;
 
         ComponentName serviceComponent = new ComponentName(context, TeDevoPushJobService.class);
 
-        // 1. Periodic job every 15 minutes (minimum interval enforced by Android JobScheduler)
         boolean periodicExists = false;
         for (JobInfo info : scheduler.getAllPendingJobs()) {
             if (info.getId() == JOB_ID_PERIODIC) {
@@ -209,7 +327,6 @@ public final class TeDevoPushSyncHelper {
             scheduler.schedule(periodicBuilder.build());
         }
 
-        // 2. Fast follow-up one-shot job for prompt background delivery (~45 seconds)
         if (alsoScheduleSoon) {
             JobInfo.Builder soonBuilder = new JobInfo.Builder(JOB_ID_SOON, serviceComponent)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
@@ -221,6 +338,13 @@ public final class TeDevoPushSyncHelper {
 
     public static void cancelJobs(Context context) {
         if (context == null) return;
+        try {
+            AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            if (alarmManager != null) {
+                alarmManager.cancel(buildAlarmPendingIntent(context));
+            }
+        } catch (Exception ignored) {
+        }
         JobScheduler scheduler = (JobScheduler) context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         if (scheduler != null) {
             scheduler.cancel(JOB_ID_PERIODIC);
@@ -271,7 +395,7 @@ public final class TeDevoPushSyncHelper {
                 .put("op", "EQUAL")
                 .put("value", new JSONObject().put("booleanValue", false));
             structuredQuery.put("where", new JSONObject().put("fieldFilter", fieldFilter));
-            structuredQuery.put("limit", 100);
+            structuredQuery.put("limit", 400);
             queryBody.put("structuredQuery", structuredQuery);
 
             byte[] payloadBytes = queryBody.toString().getBytes(StandardCharsets.UTF_8);
@@ -295,8 +419,8 @@ public final class TeDevoPushSyncHelper {
 
             JSONArray results = new JSONArray(sb.toString());
             Set<String> alreadyPushed = new HashSet<>(prefs.getStringSet(KEY_PUSHED_IDS, new HashSet<String>()));
-            Set<String> newlyPushed = new HashSet<>();
-            int dispatched = 0;
+            List<PendingNotifCandidate> candidates = new ArrayList<>();
+            Set<String> seenInBatch = new HashSet<>();
 
             for (int i = 0; i < results.length(); i++) {
                 JSONObject item = results.optJSONObject(i);
@@ -315,17 +439,32 @@ public final class TeDevoPushSyncHelper {
                     int slash = docName.lastIndexOf('/');
                     id = slash >= 0 ? docName.substring(slash + 1) : docName;
                 }
-                if (id.isEmpty() || alreadyPushed.contains(id) || newlyPushed.contains(id)) continue;
+                if (id.isEmpty() || alreadyPushed.contains(id) || seenInBatch.contains(id)) continue;
+                seenInBatch.add(id);
 
                 String title = extractString(fields, "title");
                 String message = extractString(fields, "message");
+                String createdAt = extractString(fields, "createdAt");
+                if (createdAt.isEmpty()) {
+                    createdAt = doc.optString("createTime", "");
+                }
+                candidates.add(new PendingNotifCandidate(id, title, message, createdAt));
+            }
+
+            // Sort newest first so latest notifications are never buried by older unread ones
+            Collections.sort(candidates, (a, b) -> b.createdAt.compareTo(a.createdAt));
+
+            Set<String> newlyPushed = new HashSet<>();
+            int dispatched = 0;
+
+            for (PendingNotifCandidate cand : candidates) {
                 if (dispatched < 3) {
-                    if (showNotification(context, id, title, message)) {
-                        newlyPushed.add(id);
+                    if (showNotification(context, cand.id, cand.title, cand.message)) {
+                        newlyPushed.add(cand.id);
                         dispatched++;
                     }
                 } else {
-                    newlyPushed.add(id);
+                    newlyPushed.add(cand.id);
                 }
             }
 

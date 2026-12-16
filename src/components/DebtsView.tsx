@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { User, Debt, AutoReminderConfig } from '../types';
 import { phonesMatch, normalizePhone } from '../utils/phone';
+import { getLocalTodayIso, diffDaysIso, formatDateBr } from '../utils/date';
+import { formatBrl } from '../utils/currency';
 import { getPushPermissionStatus } from '../services/nativeNotifications';
 import {
   Plus,
@@ -54,8 +56,9 @@ export function DebtsView({
   onSendReminders,
   onRequestPushPermission
 }: DebtsViewProps) {
-  const [filterStatus, setFilterStatus] = useState<'all' | 'pending' | 'confirmed' | 'settled'>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'overdue' | 'pending' | 'confirmed' | 'settled'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const todayIso = getLocalTodayIso();
 
   // Push reminder state
   const [showAutoConfig, setShowAutoConfig] = useState<boolean>(Boolean(autoReminderConfig?.enabled));
@@ -235,6 +238,20 @@ export function DebtsView({
     }
   };
 
+  const isDebtOverdue = (d: Debt) =>
+    d.status !== 'settled' &&
+    d.status !== 'rejected' &&
+    d.amount > 0 &&
+    ((Boolean(d.dueDate) && (d.dueDate || '') < todayIso) || d.category === 'Cobrança Retroativa');
+
+  const overdueCount = debts.filter(
+    d =>
+      (phonesMatch(d.debtorPhone, currentUser.phone) ||
+        phonesMatch(d.creditorPhone, currentUser.phone) ||
+        phonesMatch(d.creatorPhone, currentUser.phone)) &&
+      isDebtOverdue(d)
+  ).length;
+
   const filteredDebts = debts
     .filter(d => {
       const involvesMe =
@@ -243,6 +260,7 @@ export function DebtsView({
         phonesMatch(d.creatorPhone, currentUser.phone);
       if (!involvesMe) return false;
 
+      if (filterStatus === 'overdue' && !isDebtOverdue(d)) return false;
       if (filterStatus === 'pending' && d.status !== 'pending_confirmation') return false;
       if (filterStatus === 'confirmed' && d.status !== 'confirmed') return false;
       if (filterStatus === 'settled' && d.status !== 'settled') return false;
@@ -312,7 +330,7 @@ export function DebtsView({
                     </strong>{' '}
                     com {receivablePendingDebts.length}{' '}
                     {receivablePendingDebts.length === 1 ? 'dívida pendente' : 'dívidas pendentes'} (
-                    <strong className="tabular-nums">R$ {totalReceivablePending.toFixed(2)}</strong>).
+                    <strong className="tabular-nums">R$ {formatBrl(totalReceivablePending)}</strong>).
                   </>
                 ) : (
                   'Configure alertas automáticos ou dispare lembretes push para cobranças pendentes.'
@@ -488,6 +506,16 @@ export function DebtsView({
             )
           </button>
           <button
+            onClick={() => setFilterStatus('overdue')}
+            className={`px-3 py-2 rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
+              filterStatus === 'overdue'
+                ? 'bg-rose-600 text-white font-semibold'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+            }`}
+          >
+            Vencidas / Antigas ({overdueCount})
+          </button>
+          <button
             onClick={() => setFilterStatus('pending')}
             className={`px-3 py-2 rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
               filterStatus === 'pending'
@@ -540,6 +568,13 @@ export function DebtsView({
           const isCreditor = phonesMatch(debt.creditorPhone, currentUser.phone);
           const isPending = debt.status === 'pending_confirmation';
           const isSettled = debt.status === 'settled';
+          const overdueDays =
+            !isSettled &&
+            debt.status !== 'rejected' &&
+            debt.dueDate &&
+            debt.dueDate < todayIso
+              ? diffDaysIso(debt.dueDate, todayIso)
+              : 0;
           const canSendReminder =
             isCreditor &&
             !isDebtor &&
@@ -579,7 +614,9 @@ export function DebtsView({
                         ? '🍽️'
                         : debt.category === 'Transporte'
                           ? '🚗'
-                          : '💳'}
+                          : debt.category === 'Cobrança Retroativa'
+                            ? '⏰'
+                            : '💳'}
                   </div>
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -591,7 +628,12 @@ export function DebtsView({
                       </span>
                       {debt.installmentNumber && debt.totalInstallments && (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                          💳 Parcela {debt.installmentNumber}/{debt.totalInstallments}
+                          💳 {debt.category === 'Cobrança Retroativa' ? 'Retroativa' : 'Parcela'} {debt.installmentNumber}/{debt.totalInstallments}
+                        </span>
+                      )}
+                      {overdueDays > 0 && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                          ⏰ Vencida há {overdueDays} {overdueDays === 1 ? 'dia' : 'dias'}
                         </span>
                       )}
                       {!isSettled && isDebtor && (
@@ -629,9 +671,9 @@ export function DebtsView({
                       </strong>
                     </p>
 
-                    <div className="flex items-center gap-3 mt-2 text-[11px] text-slate-400">
-                      <span>Criado em: {debt.date}</span>
-                      {debt.dueDate && <span>Vencimento: {debt.dueDate}</span>}
+                    <div className="flex flex-wrap items-center gap-3 mt-2 text-[11px] text-slate-400">
+                      <span>Conta de: {formatDateBr(debt.date)}</span>
+                      {debt.dueDate && <span>Vencimento: {formatDateBr(debt.dueDate)}</span>}
                     </div>
                   </div>
                 </div>
@@ -647,10 +689,10 @@ export function DebtsView({
                             : 'text-emerald-600 dark:text-emerald-400'
                       }`}
                     >
-                      R$ {debt.amount.toFixed(2)}
+                      R$ {formatBrl(debt.amount)}
                       {debt.originalAmount !== debt.amount && (
                         <span className="text-xs font-normal text-slate-400 line-through ml-2">
-                          R$ {debt.originalAmount.toFixed(2)}
+                          R$ {formatBrl(debt.originalAmount)}
                         </span>
                       )}
                     </div>
@@ -739,7 +781,7 @@ export function DebtsView({
                           onClick={() => {
                             const cleanPhone = normalizePhone(debt.debtorPhone);
                             const msg = encodeURIComponent(
-                              `Olá, ${users.find(u => phonesMatch(u.phone, debt.debtorPhone))?.name || 'tudo bem'}! Passando para lembrar da conta "${debt.description}" no valor de R$ ${debt.amount.toFixed(2)}${debt.dueDate ? ` com vencimento em ${debt.dueDate}` : ''} registrada no aplicativo TeDevo. Quando puder realizar o acerto, me avise!`
+                              `Olá, ${users.find(u => phonesMatch(u.phone, debt.debtorPhone))?.name || 'tudo bem'}! Passando para lembrar da conta "${debt.description}" (de ${formatDateBr(debt.date)}) no valor de R$ ${formatBrl(debt.amount)}${debt.dueDate ? ` com vencimento em ${formatDateBr(debt.dueDate)}${overdueDays > 0 ? ` — vencida há ${overdueDays} ${overdueDays === 1 ? 'dia' : 'dias'}` : ''}` : ''} registrada no aplicativo TeDevo. Quando puder realizar o acerto, me avise!`
                             );
                             const waUrl = `https://wa.me/55${cleanPhone}?text=${msg}`;
                             window.open(waUrl, '_blank');

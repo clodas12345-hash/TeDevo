@@ -143,6 +143,16 @@ export const tedevoClient = {
     }
   },
 
+  async lookupUserByPhone(phone: string): Promise<User | null> {
+    try {
+      const res = await firebaseDbService.lookupUserByPhone(phone);
+      notifySyncStatus({ mode: 'cloud', lastError: null });
+      return res;
+    } catch {
+      return null;
+    }
+  },
+
   async login(payload: { phone: string; pin: string; name?: string }) {
     try {
       const res = await firebaseDbService.login(payload);
@@ -173,10 +183,18 @@ export const tedevoClient = {
     description: string;
     category: string;
     dueDate?: string;
+    originDate?: string;
     sharedPhones?: string[];
     isInstallment?: boolean;
     installmentsCount?: number;
     installmentFrequency?: 'monthly' | 'biweekly';
+    isRetroactive?: boolean;
+    retroactiveMode?: 'single' | 'periodic';
+    retroactiveStartDate?: string;
+    retroactiveEndDate?: string;
+    retroactiveFrequency?: 'monthly' | 'biweekly' | 'weekly';
+    retroactiveAmountMode?: 'per_period' | 'total';
+    sendRetroactiveChargeNow?: boolean;
   }): Promise<Debt> {
     try {
       const res = await firebaseDbService.addDebt(payload);
@@ -221,6 +239,14 @@ export const tedevoClient = {
     return firebaseDbService.markNotificationRead(notifId);
   },
 
+  async deleteNotification(notifId: string) {
+    return firebaseDbService.deleteNotification(notifId);
+  },
+
+  async deleteAllNotifications(userPhone: string) {
+    return firebaseDbService.deleteAllNotifications(userPhone);
+  },
+
   async addRecurring(payload: {
     title: string;
     amount: number;
@@ -233,6 +259,8 @@ export const tedevoClient = {
     amountMode?: 'total' | 'per_installment';
     firstDueDate?: string;
     role?: 'i_am_debtor' | 'i_am_creditor';
+    generateRetroactive?: boolean;
+    sendRetroactiveChargeNow?: boolean;
   }) {
     try {
       const res = await firebaseDbService.addRecurring(payload);

@@ -23,9 +23,21 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onPause() {
+        super.onPause();
+        TeDevoPushSyncHelper.scheduleBackgroundSync(this, true);
+    }
+
+    @Override
     public void onStop() {
         super.onStop();
         TeDevoPushSyncHelper.scheduleBackgroundSync(this, true);
+    }
+
+    @Override
+    public void onDestroy() {
+        TeDevoPushSyncHelper.scheduleBackgroundSync(getApplicationContext(), true);
+        super.onDestroy();
     }
 
     private void requestAllAppPermissions() {

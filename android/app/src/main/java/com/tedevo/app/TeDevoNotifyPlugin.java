@@ -1,12 +1,16 @@
 package com.tedevo.app;
 
 import android.Manifest;
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.provider.ContactsContract;
 import android.provider.Settings;
+import androidx.activity.result.ActivityResult;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
@@ -16,6 +20,7 @@ import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
@@ -131,15 +136,26 @@ public class TeDevoNotifyPlugin extends Plugin {
             openNotificationSettings(context);
         }
 
+        String resolved = resolvePermissionStatus();
+        if ("granted".equals(resolved)) {
+            TeDevoPushSyncHelper.requestBatteryOptimizationOnce(context);
+            TeDevoPushSyncHelper.scheduleBackgroundSync(context, true);
+        }
+
         JSObject ret = new JSObject();
-        ret.put("status", resolvePermissionStatus());
+        ret.put("status", resolved);
         call.resolve(ret);
     }
 
     @PermissionCallback
     private void notificationsPermissionCallback(PluginCall call) {
+        String resolved = resolvePermissionStatus();
+        if ("granted".equals(resolved) && getContext() != null) {
+            TeDevoPushSyncHelper.requestBatteryOptimizationOnce(getContext());
+            TeDevoPushSyncHelper.scheduleBackgroundSync(getContext(), true);
+        }
         JSObject ret = new JSObject();
-        ret.put("status", resolvePermissionStatus());
+        ret.put("status", resolved);
         call.resolve(ret);
     }
 
@@ -209,5 +225,143 @@ public class TeDevoNotifyPlugin extends Plugin {
             ret.put("dispatched", dispatched);
             call.resolve(ret);
         });
+    }
+
+    @PluginMethod
+    public void pickContact(PluginCall call) {
+        if (getActivity() == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", false);
+            ret.put("error", "unavailable");
+            call.resolve(ret);
+            return;
+        }
+
+        Intent intent = new Intent(Intent.ACTION_PICK);
+        intent.setType(ContactsContract.CommonDataKinds.Phone.CONTENT_TYPE);
+        try {
+            startActivityForResult(call, intent, "contactPickerCallback");
+        } catch (Exception primaryEx) {
+            try {
+                Intent fallbackIntent = new Intent(
+                    Intent.ACTION_PICK,
+                    ContactsContract.Contacts.CONTENT_URI
+                );
+                startActivityForResult(call, fallbackIntent, "contactPickerCallback");
+            } catch (Exception fallbackEx) {
+                JSObject ret = new JSObject();
+                ret.put("cancelled", false);
+                ret.put("error", "unavailable");
+                call.resolve(ret);
+            }
+        }
+    }
+
+    @ActivityCallback
+    private void contactPickerCallback(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+
+        if (
+            result == null ||
+            result.getResultCode() != Activity.RESULT_OK ||
+            result.getData() == null ||
+            result.getData().getData() == null
+        ) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        Uri contactUri = result.getData().getData();
+        Context context = getContext();
+        if (context == null || contactUri == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", false);
+            ret.put("error", "read_failed");
+            call.resolve(ret);
+            return;
+        }
+
+        String name = "";
+        String phone = "";
+
+        try (
+            Cursor cursor = context
+                .getContentResolver()
+                .query(
+                    contactUri,
+                    new String[] {
+                        ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                        ContactsContract.CommonDataKinds.Phone.NUMBER
+                    },
+                    null,
+                    null,
+                    null
+                )
+        ) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME);
+                int numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER);
+                if (nameIdx >= 0) name = cursor.getString(nameIdx);
+                if (numIdx >= 0) phone = cursor.getString(numIdx);
+            }
+        } catch (Exception e) {
+            // Fallback query for Contacts.CONTENT_URI if OEM picker did not return Phone data row
+            try (
+                Cursor fallbackCursor = context
+                    .getContentResolver()
+                    .query(
+                        contactUri,
+                        new String[] {
+                            ContactsContract.Contacts._ID,
+                            ContactsContract.Contacts.DISPLAY_NAME
+                        },
+                        null,
+                        null,
+                        null
+                    )
+            ) {
+                if (fallbackCursor != null && fallbackCursor.moveToFirst()) {
+                    int idIdx = fallbackCursor.getColumnIndex(ContactsContract.Contacts._ID);
+                    int nameIdx = fallbackCursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME);
+                    if (nameIdx >= 0) name = fallbackCursor.getString(nameIdx);
+                    if (idIdx >= 0) {
+                        String contactId = fallbackCursor.getString(idIdx);
+                        try (
+                            Cursor phoneCursor = context
+                                .getContentResolver()
+                                .query(
+                                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                                    new String[] { ContactsContract.CommonDataKinds.Phone.NUMBER },
+                                    ContactsContract.CommonDataKinds.Phone.CONTACT_ID + " = ?",
+                                    new String[] { contactId },
+                                    null
+                                )
+                        ) {
+                            if (phoneCursor != null && phoneCursor.moveToFirst()) {
+                                int pIdx = phoneCursor.getColumnIndex(
+                                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                                );
+                                if (pIdx >= 0) phone = phoneCursor.getString(pIdx);
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                JSObject ret = new JSObject();
+                ret.put("cancelled", false);
+                ret.put("error", "read_failed");
+                call.resolve(ret);
+                return;
+            }
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("cancelled", false);
+        ret.put("name", name != null ? name : "");
+        ret.put("phone", phone != null ? phone : "");
+        call.resolve(ret);
     }
 }

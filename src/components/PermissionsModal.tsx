@@ -4,6 +4,7 @@ import {
   getPushPermissionStatus,
   requestPushPermissionUnified
 } from '../services/nativeNotifications';
+import { pickDeviceContact } from '../services/nativeContacts';
 import {
   Bell,
   Camera,
@@ -180,27 +181,21 @@ export function PermissionsModal({
     );
   };
 
-  // 4. Contatos (Contact Picker / Android READ_CONTACTS)
+  // 4. Contatos (APK Nativo Android / Contact Picker)
   const handleRequestContacts = async () => {
-    const navAny = navigator as any;
-    if (navAny.contacts && typeof navAny.contacts.select === 'function') {
-      try {
-        const picked = await navAny.contacts.select(['name', 'tel'], { multiple: false });
-        setContactsStatus('granted');
-        if (picked && picked.length > 0) {
-          const contact = picked[0];
-          const label = [contact.name?.[0], contact.tel?.[0]].filter(Boolean).join(' · ');
-          setImportedContactInfo(label || 'Contato selecionado');
-        }
-        return;
-      } catch {
-        // Cancelled or denied
-      }
+    const outcome = await pickDeviceContact();
+    if (outcome.status === 'picked') {
+      setContactsStatus('granted');
+      const label = [outcome.name, outcome.phone].filter(Boolean).join(' · ');
+      setImportedContactInfo(label || 'Contato selecionado');
+      return;
+    }
+    if (outcome.status === 'cancelled') {
+      setContactsStatus('granted');
+      return;
     }
     setContactsStatus('unsupported');
-    setGlobalFeedback(
-      'No APK Android a permissão READ_CONTACTS está ativa; no navegador, use Chrome Android para abrir a agenda nativa.'
-    );
+    setGlobalFeedback(outcome.message);
   };
 
   // 5. Microfone

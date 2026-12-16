@@ -1,6 +1,18 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { User, RecurringItem, Debt } from '../types';
 import { phonesMatch } from '../utils/phone';
+import {
+  getLocalTodayIso,
+  addDaysIso,
+  diffDaysIso,
+  formatDateBr,
+  buildRetroactivePeriodDates
+} from '../utils/date';
+import {
+  formatBrl,
+  formatCurrencyInput,
+  parseCurrencyInput
+} from '../utils/currency';
 import { Calendar as CalendarIcon, Plus, Clock, CreditCard, X } from 'lucide-react';
 
 interface RecurringPayload {
@@ -14,6 +26,8 @@ interface RecurringPayload {
   amountMode?: 'total' | 'per_installment';
   firstDueDate?: string;
   role?: 'i_am_debtor' | 'i_am_creditor';
+  generateRetroactive?: boolean;
+  sendRetroactiveChargeNow?: boolean;
 }
 
 interface CalendarViewProps {
@@ -26,6 +40,7 @@ interface CalendarViewProps {
 
 export function CalendarView({ currentUser, users, recurring, debts = [], onAddRecurring }: CalendarViewProps) {
   const defaultOtherPhone = users.find(u => !phonesMatch(u.phone, currentUser.phone))?.phone || currentUser.phone;
+  const todayIso = useMemo(() => getLocalTodayIso(), []);
 
   const [showAdd, setShowAdd] = useState(false);
   const [title, setTitle] = useState('');
@@ -34,49 +49,84 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
   const [targetPhone, setTargetPhone] = useState(defaultOtherPhone);
   const [description, setDescription] = useState('');
 
-  // Parcelado state inside Nova Recorrência
   const [isInstallment, setIsInstallment] = useState(false);
-  const [installmentsCount, setInstallmentsCount] = useState<number>(3);
+  const [installmentsCount, setInstallmentsCount] = useState<string>('3');
   const [amountMode, setAmountMode] = useState<'per_installment' | 'total'>('total');
   const [role, setRole] = useState<'i_am_debtor' | 'i_am_creditor'>('i_am_debtor');
-  const [firstDueDate, setFirstDueDate] = useState(() =>
-    new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0]
-  );
+  // Data sempre inicia em branco
+  const [firstDueDate, setFirstDueDate] = useState('');
+  const [error, setError] = useState('');
 
   const getUserName = (phone: string) => {
     const u = users.find(user => phonesMatch(user.phone, phone));
     return u ? u.name : phone;
   };
 
-  const numAmount = Math.max(0, Number(amount) || 0);
-  const safeCount = Math.min(Math.max(2, Number(installmentsCount) || 2), 48);
+  const numAmount = parseCurrencyInput(amount);
+  const safeFreq = Math.max(1, Number(frequencyDays) || 30);
+  const safeCount = Math.min(Math.max(2, parseInt(installmentsCount, 10) || 2), 48);
   const perInstallmentPreview =
     amountMode === 'total' ? numAmount / safeCount : numAmount;
   const totalInstallmentPreview =
     amountMode === 'total' ? numAmount : numAmount * safeCount;
 
+  const isPastOrTodayStart = Boolean(firstDueDate) && firstDueDate <= todayIso;
+
+  const retroRecurringPreview = useMemo(() => {
+    if (isInstallment || !isPastOrTodayStart) return null;
+    return buildRetroactivePeriodDates(
+      firstDueDate,
+      todayIso,
+      safeFreq === 30 ? 'monthly' : safeFreq,
+      60
+    );
+  }, [isInstallment, isPastOrTodayStart, firstDueDate, todayIso, safeFreq]);
+
   const openModal = () => {
     if (!targetPhone && defaultOtherPhone) {
       setTargetPhone(defaultOtherPhone);
     }
+    setError('');
     setShowAdd(true);
   };
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || numAmount <= 0) return;
+    if (!title.trim()) {
+      setError('Informe o título do compromisso.');
+      return;
+    }
+    if (numAmount <= 0) {
+      setError('Informe um valor válido.');
+      return;
+    }
+    if (isInstallment && !firstDueDate) {
+      setError('Informe a data do 1º vencimento.');
+      return;
+    }
+
+    const effectiveFirstDueDate = firstDueDate || addDaysIso(todayIso, safeFreq);
+    const shouldGenRetro = !isInstallment && isPastOrTodayStart;
+
     onAddRecurring({
       title: title.trim(),
       amount: numAmount,
-      frequencyDays: Math.max(1, Number(frequencyDays) || 15),
+      frequencyDays: safeFreq,
       description: description.trim(),
       targetPhone: targetPhone || defaultOtherPhone || currentUser.phone,
       isInstallment,
       installmentsCount: isInstallment ? safeCount : undefined,
       amountMode: isInstallment ? amountMode : undefined,
-      firstDueDate: isInstallment ? firstDueDate : undefined,
-      role: isInstallment ? role : undefined
+      firstDueDate: effectiveFirstDueDate,
+      role,
+      generateRetroactive: shouldGenRetro,
+      sendRetroactiveChargeNow: isPastOrTodayStart && role === 'i_am_creditor'
     });
+    setTitle('');
+    setAmount('');
+    setDescription('');
+    setFirstDueDate('');
+    setError('');
     setShowAdd(false);
   };
 
@@ -101,8 +151,6 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
           <span>Nova Recorrência / Lembrete</span>
         </button>
       </div>
-
-
 
       {/* Recurring List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -138,25 +186,27 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
 
                 <div className="text-right shrink-0">
                   <div className="text-lg font-black text-slate-900 dark:text-white tabular-nums">
-                    R$ {item.amount.toFixed(2)}
+                    R$ {formatBrl(item.amount)}
                     {item.isInstallment && (
                       <span className="text-[11px] font-semibold text-slate-400"> /parcela</span>
                     )}
                   </div>
                   {item.isInstallment && item.installmentTotalAmount && (
                     <div className="text-[11px] text-slate-500 tabular-nums">
-                      Total: R$ {item.installmentTotalAmount.toFixed(2)}
+                      Total: R$ {formatBrl(item.installmentTotalAmount)}
                     </div>
                   )}
                   <span className="inline-block mt-0.5 text-[10px] bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 px-2 py-0.5 rounded-full font-bold">
-                    Próximo: {item.nextDueDate}
+                    Próximo: {formatDateBr(item.nextDueDate)}
                   </span>
                 </div>
               </div>
 
-              <p className="text-xs text-slate-600 dark:text-slate-300 mt-4 pt-3 border-t border-slate-100 dark:border-slate-800">
-                {item.description}
-              </p>
+              {item.description && (
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+                  {item.description}
+                </p>
+              )}
             </div>
           );
         })}
@@ -171,26 +221,31 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
           </h3>
         </div>
 
-        {debts.filter(d => (phonesMatch(d.debtorPhone, currentUser.phone) || phonesMatch(d.creditorPhone, currentUser.phone)) && d.dueDate && d.status !== 'settled').length === 0 ? (
+        {debts.filter(d => (phonesMatch(d.debtorPhone, currentUser.phone) || phonesMatch(d.creditorPhone, currentUser.phone)) && d.dueDate && d.status !== 'settled' && d.status !== 'rejected').length === 0 ? (
           <div className="p-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500">
             Nenhuma parcela ou conta pendente com vencimento agendado.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {debts
-              .filter(d => (phonesMatch(d.debtorPhone, currentUser.phone) || phonesMatch(d.creditorPhone, currentUser.phone)) && d.dueDate && d.status !== 'settled')
+              .filter(d => (phonesMatch(d.debtorPhone, currentUser.phone) || phonesMatch(d.creditorPhone, currentUser.phone)) && d.dueDate && d.status !== 'settled' && d.status !== 'rejected')
               .sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''))
               .map(debt => {
                 const isIOwe = phonesMatch(debt.debtorPhone, currentUser.phone);
                 const otherPhone = isIOwe ? debt.creditorPhone : debt.debtorPhone;
                 const otherName = getUserName(otherPhone);
+                const overdueDays = debt.dueDate && debt.dueDate < todayIso ? diffDaysIso(debt.dueDate, todayIso) : 0;
 
                 return (
                   <div
                     key={debt.id}
-                    className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between gap-3"
+                    className={`p-4 bg-white dark:bg-slate-900 rounded-2xl border shadow-xs flex items-center justify-between gap-3 ${
+                      overdueDays > 0
+                        ? 'border-amber-300 dark:border-amber-800/80'
+                        : 'border-slate-200 dark:border-slate-800'
+                    }`}
                   >
-                    <div>
+                    <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
                           {debt.description}
@@ -204,14 +259,21 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
                       <p className="text-[11px] text-slate-500 mt-0.5">
                         {isIOwe ? `Pagar para ${otherName}` : `Receber de ${otherName}`}
                       </p>
-                      <span className="inline-block mt-1 text-[10px] text-slate-400 font-mono">
-                        📅 Vence em: {debt.dueDate}
-                      </span>
+                      <div className="flex items-center gap-2 flex-wrap mt-1">
+                        <span className="text-[10px] text-slate-400 font-mono">
+                          📅 {formatDateBr(debt.dueDate)}
+                        </span>
+                        {overdueDays > 0 && (
+                          <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300">
+                            Vencida há {overdueDays}d
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="text-right shrink-0">
                       <div className={`text-sm font-black tabular-nums ${isIOwe ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                        R$ {debt.amount.toFixed(2)}
+                        R$ {formatBrl(debt.amount)}
                       </div>
                       <span className={`text-[10px] font-bold ${isIOwe ? 'text-red-500' : 'text-emerald-600'}`}>
                         {isIOwe ? 'A Pagar' : 'A Receber'}
@@ -311,20 +373,45 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
               )}
 
               <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setRole('i_am_debtor')}
+                  className={`py-2 px-2.5 rounded-xl text-[11px] font-semibold border transition-colors ${
+                    role === 'i_am_debtor'
+                      ? 'bg-white dark:bg-slate-700 border-red-300 dark:border-red-700 text-red-600 dark:text-red-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Eu vou pagar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRole('i_am_creditor')}
+                  className={`py-2 px-2.5 rounded-xl text-[11px] font-semibold border transition-colors ${
+                    role === 'i_am_creditor'
+                      ? 'bg-white dark:bg-slate-700 border-emerald-300 dark:border-emerald-700 text-emerald-600 dark:text-emerald-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Eu vou receber
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                     {isInstallment
                       ? amountMode === 'total'
                         ? 'Valor Total (R$)'
                         : 'Valor da Parcela (R$)'
-                      : 'Valor Médio (R$)'}
+                      : 'Valor (R$)'}
                   </label>
                   <input
-                    type="number"
-                    step="0.01"
-                    placeholder="150.00"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="0,00"
                     value={amount}
-                    onChange={e => setAmount(e.target.value)}
+                    onChange={e => setAmount(formatCurrencyInput(e.target.value))}
                     className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white tabular-nums font-bold"
                   />
                 </div>
@@ -342,120 +429,71 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
                 </div>
               </div>
 
-              {/* Opções de Parcelamento */}
+              {/* Data sempre inicia em branco */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    {isInstallment ? 'Data do 1º Vencimento' : 'Data de Início / Vencimento'}
+                  </label>
+                  {!isInstallment && isPastOrTodayStart && retroRecurringPreview && retroRecurringPreview.dates.length > 0 && (
+                    <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                      {retroRecurringPreview.dates.length} cobrança(s) até hoje
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="date"
+                  value={firstDueDate}
+                  onChange={e => setFirstDueDate(e.target.value)}
+                  className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+
+              {/* Opções de Parcelamento limpas no fluxo normal */}
               {isInstallment && (
                 <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
                   <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setRole('i_am_debtor')}
-                      className={`py-2 px-2.5 rounded-xl text-[11px] font-semibold border transition-colors ${
-                        role === 'i_am_debtor'
-                          ? 'bg-white dark:bg-slate-700 border-red-300 dark:border-red-700 text-red-600 dark:text-red-300'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      Eu vou pagar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRole('i_am_creditor')}
-                      className={`py-2 px-2.5 rounded-xl text-[11px] font-semibold border transition-colors ${
-                        role === 'i_am_creditor'
-                          ? 'bg-white dark:bg-slate-700 border-emerald-300 dark:border-emerald-700 text-emerald-600 dark:text-emerald-300'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      Eu vou receber
-                    </button>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                      Quantidade de Parcelas
-                    </label>
-                    <div className="grid grid-cols-6 gap-1.5">
-                      {[2, 3, 4, 6, 10, 12].map(n => (
-                        <button
-                          key={n}
-                          type="button"
-                          onClick={() => setInstallmentsCount(n)}
-                          className={`min-h-[36px] py-1.5 rounded-xl text-xs font-bold transition-all ${
-                            installmentsCount === n
-                              ? 'bg-emerald-600 text-white shadow-xs'
-                              : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                          }`}
-                        >
-                          {n}x
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        Nº personalizado
+                        Parcelas (2 a 48)
                       </label>
                       <input
                         type="number"
                         min={2}
                         max={48}
                         value={installmentsCount}
-                        onChange={e => setInstallmentsCount(Math.max(2, parseInt(e.target.value) || 2))}
-                        className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white tabular-nums"
+                        onChange={e => setInstallmentsCount(e.target.value)}
+                        onBlur={() => setInstallmentsCount(String(safeCount))}
+                        className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white tabular-nums font-bold"
                       />
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        1º Vencimento
+                        Regra do Valor
                       </label>
-                      <input
-                        type="date"
-                        value={firstDueDate}
-                        onChange={e => setFirstDueDate(e.target.value)}
+                      <select
+                        value={amountMode}
+                        onChange={e => setAmountMode(e.target.value as 'total' | 'per_installment')}
                         className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white"
-                      />
+                      >
+                        <option value="total">Dividir total em {safeCount}x</option>
+                        <option value="per_installment">Valor por parcela</option>
+                      </select>
                     </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setAmountMode('total')}
-                      className={`py-2 px-2.5 rounded-xl text-[11px] font-semibold border transition-colors ${
-                        amountMode === 'total'
-                          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      Dividir total em {safeCount}x
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAmountMode('per_installment')}
-                      className={`py-2 px-2.5 rounded-xl text-[11px] font-semibold border transition-colors ${
-                        amountMode === 'per_installment'
-                          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      Valor por parcela
-                    </button>
                   </div>
 
                   {numAmount > 0 && (
                     <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs flex items-center justify-between text-emerald-900 dark:text-emerald-200">
                       <div>
                         <span className="block text-[11px] text-emerald-700 dark:text-emerald-400">
-                          Resumo do Parcelamento:
+                          Resumo:
                         </span>
                         <strong className="text-sm font-black tabular-nums">
-                          {safeCount}x de R$ {perInstallmentPreview.toFixed(2)}
+                          {safeCount}x de R$ {formatBrl(perInstallmentPreview)}
                         </strong>
                       </div>
                       <div className="text-right text-[11px] text-emerald-700 dark:text-emerald-400 tabular-nums">
-                        <span>Total: R$ {totalInstallmentPreview.toFixed(2)}</span>
+                        <span>Total: R$ {formatBrl(totalInstallmentPreview)}</span>
                       </div>
                     </div>
                   )}
@@ -474,6 +512,12 @@ export function CalendarView({ currentUser, users, recurring, debts = [], onAddR
                   className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white"
                 />
               </div>
+
+              {error && (
+                <div className="p-3 bg-rose-50 text-rose-600 text-xs rounded-xl border border-rose-200">
+                  {error}
+                </div>
+              )}
 
               <div className="flex justify-end gap-3 pt-4 border-t border-slate-100 dark:border-slate-800">
                 <button

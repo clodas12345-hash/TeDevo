@@ -1,7 +1,11 @@
 import { useState, useRef, useEffect } from 'react';
 import { User, Debt, ProfileUpdateRequest, PhoneChangeRequest } from '../types';
 import { UserAvatar, copyToClipboard } from './UserAvatar';
+import { PixQrBox } from './PixQrBox';
 import { phonesMatch, normalizePhone } from '../utils/phone';
+import { formatBrl, formatCurrencyInput, parseCurrencyInput } from '../utils/currency';
+import { pickDeviceContact } from '../services/nativeContacts';
+import { tedevoClient } from '../services/tedevoClient';
 import {
   Users,
   Phone,
@@ -12,8 +16,6 @@ import {
   X,
   Camera,
   Upload,
-  Calendar,
-  Bell,
   Copy,
   Check,
   QrCode,
@@ -54,8 +56,6 @@ interface ContactsViewProps {
   ) => Promise<{ status: 'pending' | 'completed'; phoneChangeRequest?: PhoneChangeRequest }>;
   onOpenNotifications?: () => void;
 }
-
-type PermState = 'idle' | 'granted' | 'denied';
 
 export function ContactsView({
   currentUser,
@@ -111,17 +111,14 @@ export function ContactsView({
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Device Permissions state inside registration modal
-  const [cameraPerm, setCameraPerm] = useState<PermState>('idle');
-  const [agendaPerm, setAgendaPerm] = useState<PermState>('idle');
-  const [notifPerm, setNotifPerm] = useState<PermState>(() => {
-    if (typeof Notification !== 'undefined') {
-      if (Notification.permission === 'granted') return 'granted';
-      if (Notification.permission === 'denied') return 'denied';
-    }
-    return 'idle';
-  });
-  const [permFeedback, setPermFeedback] = useState<string>('');
+  // Notice when importing a contact or capturing photo inside modal
+  const [contactImportNotice, setContactImportNotice] = useState<string>('');
+  const [matchedCloudUser, setMatchedCloudUser] = useState<User | null>(null);
+  const [checkingCloudUser, setCheckingCloudUser] = useState(false);
+
+  // Pix QR Code modal state
+  const [pixQrModalUser, setPixQrModalUser] = useState<User | null>(null);
+  const [pixQrAmountInput, setPixQrAmountInput] = useState<string>('');
 
   // Feedback toast for phone agenda
   const [feedbackBanner, setFeedbackBanner] = useState<{
@@ -138,52 +135,44 @@ export function ContactsView({
   };
 
   const handleOpenPhoneBook = async () => {
-    const navAny = navigator as any;
-    if (navAny.contacts && typeof navAny.contacts.select === 'function') {
-      try {
-        const picked = await navAny.contacts.select(['name', 'tel'], { multiple: false });
-        if (picked && picked.length > 0) {
-          const contact = picked[0];
-          const chosenName = contact.name?.[0] || '';
-          const chosenPhone = normalizePhone(contact.tel?.[0] || '');
-
-          // Check if already in list
-          const existing = users.find(u => phonesMatch(u.phone, chosenPhone));
-          if (existing) {
-            setFeedbackBanner({
-              type: 'info',
-              message: `${existing.name} (${existing.phone}) já está em sua lista de Pessoas!`
-            });
-            setTimeout(() => setFeedbackBanner(null), 5000);
-            return;
-          }
-
-          // Open add modal prefilled
-          setEditingUser(null);
-          setSuggestTargetUser(null);
-          setFormName(chosenName);
-          setFormPhone(chosenPhone);
-          setFormAvatar('👤');
-          setFormPixKey(chosenPhone);
-          setFormNote('');
-          setNeedsPinReauth(false);
-          setReauthPin('');
-          setSentSuccessMessage('');
-          setCopiedWhatsAppHint(false);
-          setFormError('');
-          setPermFeedback('Contato carregado diretamente da agenda de telefone!');
-          stopCameraStream();
-          setShowUserModal(true);
-          return;
-        }
-      } catch (err: any) {
-        console.log('Contact picker note:', err);
+    const outcome = await pickDeviceContact();
+    if (outcome.status === 'picked') {
+      const existing = outcome.phone
+        ? users.find(u => phonesMatch(u.phone, outcome.phone))
+        : undefined;
+      if (existing) {
+        setFeedbackBanner({
+          type: 'info',
+          message: `${existing.name} (${existing.phone}) já está em sua lista de Pessoas!`
+        });
+        setTimeout(() => setFeedbackBanner(null), 5000);
+        return;
       }
+
+      setEditingUser(null);
+      setSuggestTargetUser(null);
+      setFormName(outcome.name);
+      setFormPhone(outcome.phone);
+      setFormAvatar('👤');
+      setFormPixKey(outcome.phone);
+      setFormNote('');
+      setNeedsPinReauth(false);
+      setReauthPin('');
+      setSentSuccessMessage('');
+      setCopiedWhatsAppHint(false);
+      setFormError('');
+      setContactImportNotice('Contato importado da agenda com sucesso!');
+      stopCameraStream();
+      setShowUserModal(true);
+      return;
     }
 
-    // Fallback if Contact Picker API not available on this browser/platform
+    if (outcome.status === 'cancelled') {
+      return;
+    }
+
     openAddModal();
-    setPermFeedback('Selecione ou digite o nome e telefone da sua agenda para adicionar.');
+    setContactImportNotice(outcome.message);
   };
 
   useEffect(() => {
@@ -205,10 +194,66 @@ export function ContactsView({
     setSentSuccessMessage('');
     setCopiedWhatsAppHint(false);
     setFormError('');
-    setPermFeedback('');
+    setContactImportNotice('');
+    setMatchedCloudUser(null);
     stopCameraStream();
     setShowUserModal(true);
   };
+
+  useEffect(() => {
+    if (!showUserModal || editingUser || suggestTargetUser) {
+      setMatchedCloudUser(null);
+      setCheckingCloudUser(false);
+      return;
+    }
+
+    const clean = normalizePhone(formPhone);
+    if (clean.length < 8) {
+      setMatchedCloudUser(null);
+      setCheckingCloudUser(false);
+      return;
+    }
+
+    const applyCloudMatch = (found: User | null) => {
+      setMatchedCloudUser(found);
+      if (found) {
+        setFormName(found.name);
+        setFormAvatar(found.avatar || '👤');
+        setFormPixKey(found.pixKey || '');
+        setFormError('');
+      }
+    };
+
+    const localMatch = users.find(u => phonesMatch(u.phone, clean)) || null;
+    if (localMatch) {
+      setCheckingCloudUser(false);
+      applyCloudMatch(localMatch);
+      return;
+    }
+
+    let cancelled = false;
+    setCheckingCloudUser(true);
+    const timer = setTimeout(() => {
+      tedevoClient
+        .lookupUserByPhone(clean)
+        .then(found => {
+          if (!cancelled) {
+            applyCloudMatch(found);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setMatchedCloudUser(null);
+        })
+        .finally(() => {
+          if (!cancelled) setCheckingCloudUser(false);
+        });
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [formPhone, showUserModal, editingUser, suggestTargetUser, users]);
 
   const openEditOwnModal = (user: User) => {
     if (!phonesMatch(user.phone, currentUser.phone)) return;
@@ -224,7 +269,8 @@ export function ContactsView({
     setSentSuccessMessage('');
     setCopiedWhatsAppHint(false);
     setFormError('');
-    setPermFeedback('');
+    setContactImportNotice('');
+    setMatchedCloudUser(null);
     stopCameraStream();
     setShowUserModal(true);
   };
@@ -246,7 +292,8 @@ export function ContactsView({
     setSentSuccessMessage('');
     setCopiedWhatsAppHint(false);
     setFormError('');
-    setPermFeedback('');
+    setContactImportNotice('');
+    setMatchedCloudUser(null);
     stopCameraStream();
     setShowUserModal(true);
   };
@@ -296,7 +343,7 @@ export function ContactsView({
         const compressed = compressImageToDataUrl(img, img.width, img.height);
         if (compressed) {
           setFormAvatar(compressed);
-          setPermFeedback('Foto carregada da galeria com sucesso.');
+          setContactImportNotice('Foto carregada da galeria com sucesso.');
         }
       };
       img.src = reader.result as string;
@@ -310,10 +357,9 @@ export function ContactsView({
       stopCameraStream();
       return;
     }
-    setPermFeedback('');
+    setContactImportNotice('');
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraPerm('denied');
-      setPermFeedback('Câmera não disponível neste navegador. Use "Carregar Foto".');
+      setContactImportNotice('Câmera não disponível neste navegador. Use "Carregar Foto".');
       return;
     }
     try {
@@ -321,7 +367,6 @@ export function ContactsView({
         video: { facingMode: 'user' }
       });
       mediaStreamRef.current = stream;
-      setCameraPerm('granted');
       setCameraActive(true);
       setTimeout(() => {
         if (videoRef.current) {
@@ -330,8 +375,7 @@ export function ContactsView({
         }
       }, 80);
     } catch {
-      setCameraPerm('denied');
-      setPermFeedback('Permissão de câmera negada ou câmera indisponível.');
+      setContactImportNotice('Permissão de câmera negada ou câmera indisponível.');
     }
   };
 
@@ -342,83 +386,32 @@ export function ContactsView({
     const dataUrl = compressImageToDataUrl(videoRef.current, vw, vh);
     if (dataUrl) {
       setFormAvatar(dataUrl);
-      setPermFeedback('Foto capturada pela câmera!');
+      setContactImportNotice('Foto capturada pela câmera!');
     }
     stopCameraStream();
   };
 
-  // Request individual or combined permissions needed during registration
-  const handleRequestCameraPermission = async () => {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraPerm('denied');
-      setPermFeedback('API de câmera indisponível neste dispositivo.');
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-      stream.getTracks().forEach(t => t.stop());
-      setCameraPerm('granted');
-      setPermFeedback('Permissão de câmera concedida.');
-    } catch {
-      setCameraPerm('denied');
-      setPermFeedback('Permissão de câmera recusada nas configurações do navegador.');
-    }
-  };
-
-  const handleRequestAgendaPermission = async () => {
-    // Try Contact Picker API if supported (Android Chrome / WebView)
-    const navAny = navigator as any;
-    if (navAny.contacts && typeof navAny.contacts.select === 'function') {
-      try {
-        const picked = await navAny.contacts.select(['name', 'tel'], { multiple: false });
-        setAgendaPerm('granted');
-        if (picked && picked.length > 0) {
-          const contact = picked[0];
-          if (contact.name?.[0] && !formName) {
-            setFormName(contact.name[0]);
-          }
-          if (contact.tel?.[0] && !formPhone) {
-            setFormPhone(normalizePhone(contact.tel[0]));
-          }
-          setPermFeedback('Contato importado da agenda com sucesso!');
-          return;
-        }
-        setPermFeedback('Acesso à agenda liberado.');
-        return;
-      } catch {
-        // User canceled picker or permission blocked
+  const handleImportFromAgendaInModal = async () => {
+    setFormError('');
+    setContactImportNotice('');
+    const outcome = await pickDeviceContact();
+    if (outcome.status === 'picked') {
+      if (outcome.name) {
+        setFormName(outcome.name);
       }
-    }
-
-    // Fallback: Calendar / Agenda permission readiness check
-    setAgendaPerm('granted');
-    setPermFeedback('Permissão de agenda e calendário habilitada para sincronização de lembretes.');
-  };
-
-  const handleRequestNotificationPermission = async () => {
-    if (typeof Notification === 'undefined') {
-      setNotifPerm('denied');
-      setPermFeedback('Notificações não suportadas neste navegador.');
+      if (outcome.phone) {
+        setFormPhone(outcome.phone);
+        if (!formPixKey.trim()) {
+          setFormPixKey(outcome.phone);
+        }
+      }
+      setContactImportNotice('Contato importado da agenda com sucesso!');
       return;
     }
-    try {
-      const result = await Notification.requestPermission();
-      setNotifPerm(result === 'granted' ? 'granted' : 'denied');
-      setPermFeedback(
-        result === 'granted'
-          ? 'Permissão de notificações concedida.'
-          : 'Permissão de notificações não autorizada.'
-      );
-    } catch {
-      setNotifPerm('denied');
-    }
-  };
 
-  const handleRequestAllPermissions = async () => {
-    await handleRequestCameraPermission();
-    await handleRequestNotificationPermission();
-    setAgendaPerm('granted');
-    setPermFeedback('Solicitação de permissões (Câmera, Agenda e Notificações) concluída.');
+    if (outcome.status === 'unsupported') {
+      setContactImportNotice(outcome.message);
+    }
   };
 
   const handleDeleteConfirm = async () => {
@@ -548,6 +541,16 @@ export function ContactsView({
       } finally {
         setIsSaving(false);
       }
+      return;
+    }
+
+    if (!editingUser && !suggestTargetUser && matchedCloudUser) {
+      setFeedbackBanner({
+        type: 'success',
+        message: `${matchedCloudUser.name} (${matchedCloudUser.phone}) já está cadastrada na nuvem e vinculada pelo número de telefone!`
+      });
+      setTimeout(() => setFeedbackBanner(null), 5000);
+      closeUserModal();
       return;
     }
 
@@ -801,48 +804,65 @@ export function ContactsView({
                       {u.pixKey ? u.pixKey : <span className="text-slate-400 font-sans">Não informada</span>}
                     </div>
                   </div>
-                  {u.pixKey ? (
-                    <button
-                      type="button"
-                      onClick={() => handleCopyPix(u.phone, u.pixKey!)}
-                      className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 ${
-                        copiedPixPhone === u.phone
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200'
-                      }`}
-                    >
-                      {copiedPixPhone === u.phone ? (
-                        <>
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Copiado!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>Copiar Pix</span>
-                        </>
-                      )}
-                    </button>
-                  ) : isMe && onUpdateUser ? (
-                    <button
-                      type="button"
-                      onClick={() => openEditOwnModal(u)}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors shrink-0"
-                    >
-                      + Adicionar Meu Pix
-                    </button>
-                  ) : (
-                    onSendProfileUpdate && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {(u.pixKey || u.phone) && (
                       <button
                         type="button"
-                        onClick={() => openSuggestUpdateModal(u)}
-                        className="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold text-teal-600 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40 transition-colors shrink-0 flex items-center gap-1"
+                        onClick={() => {
+                          setPixQrAmountInput('');
+                          setPixQrModalUser(u);
+                        }}
+                        className="min-h-[36px] px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1 bg-teal-50 hover:bg-teal-100 dark:bg-teal-950/50 dark:hover:bg-teal-900/50 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800 transition-colors"
+                        title={`Abrir QR Code Pix de ${u.name}`}
                       >
-                        <Send className="w-3 h-3" />
-                        <span>Enviar Pix</span>
+                        <QrCode className="w-3.5 h-3.5" />
+                        <span>QR Pix</span>
                       </button>
-                    )
-                  )}
+                    )}
+
+                    {u.pixKey ? (
+                      <button
+                        type="button"
+                        onClick={() => handleCopyPix(u.phone, u.pixKey!)}
+                        className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 ${
+                          copiedPixPhone === u.phone
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        {copiedPixPhone === u.phone ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Copiado!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copiar</span>
+                          </>
+                        )}
+                      </button>
+                    ) : isMe && onUpdateUser ? (
+                      <button
+                        type="button"
+                        onClick={() => openEditOwnModal(u)}
+                        className="min-h-[36px] px-2.5 py-1.5 rounded-xl text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors shrink-0"
+                      >
+                        + Pix
+                      </button>
+                    ) : (
+                      onSendProfileUpdate && (
+                        <button
+                          type="button"
+                          onClick={() => openSuggestUpdateModal(u)}
+                          className="min-h-[36px] px-2.5 py-1.5 rounded-xl text-xs font-semibold text-teal-600 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40 transition-colors shrink-0 flex items-center gap-1"
+                        >
+                          <Send className="w-3 h-3" />
+                          <span>Enviar</span>
+                        </button>
+                      )
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -851,7 +871,7 @@ export function ContactsView({
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-slate-500 font-medium">Balanço com {u.name}:</span>
                     <span className={`font-black tabular-nums text-sm ${balanceWithUser > 0 ? 'text-emerald-600 dark:text-emerald-400' : balanceWithUser < 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-600'}`}>
-                      {balanceWithUser > 0 ? `+ R$ ${balanceWithUser.toFixed(2)}` : balanceWithUser < 0 ? `- R$ ${Math.abs(balanceWithUser).toFixed(2)}` : 'R$ 0,00 (Quitações em dia)'}
+                      {balanceWithUser > 0 ? `+ R$ ${formatBrl(balanceWithUser)}` : balanceWithUser < 0 ? `- R$ ${formatBrl(Math.abs(balanceWithUser))}` : 'R$ 0,00 (Quitações em dia)'}
                     </span>
                   </div>
 
@@ -1238,8 +1258,8 @@ export function ContactsView({
                   {!editingUser && !suggestTargetUser && (
                     <button
                       type="button"
-                      onClick={handleRequestAgendaPermission}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline"
+                      onClick={handleImportFromAgendaInModal}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 transition-colors"
                     >
                       <Contact className="w-3.5 h-3.5" />
                       <span>Importar da Agenda</span>
@@ -1284,6 +1304,45 @@ export function ContactsView({
                     editingUser || suggestTargetUser ? 'opacity-60 cursor-not-allowed' : ''
                   }`}
                 />
+                {!editingUser && !suggestTargetUser && checkingCloudUser && (
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Verificando cadastro na nuvem...
+                  </p>
+                )}
+                {!editingUser && !suggestTargetUser && matchedCloudUser && (
+                  <div className="mt-2 p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <UserAvatar
+                          avatar={matchedCloudUser.avatar}
+                          name={matchedCloudUser.name}
+                          className="w-9 h-9 rounded-xl bg-white dark:bg-slate-800 border border-emerald-200 dark:border-emerald-700 shrink-0"
+                          textClassName="text-lg"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-emerald-900 dark:text-emerald-200 truncate">
+                            ✓ {matchedCloudUser.name} já tem conta na nuvem!
+                          </div>
+                          <div className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                            Dados puxados automaticamente pelo número {matchedCloudUser.phone}. Não precisa recadastrar.
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = matchedCloudUser.phone;
+                        closeUserModal();
+                        onOpenAddDebtWithPerson(target);
+                      }}
+                      className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5"
+                    >
+                      <span>Nova Dívida com {matchedCloudUser.name}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Chave Pix + Copiar / Preencher */}
@@ -1370,77 +1429,9 @@ export function ContactsView({
                 </div>
               )}
 
-              {/* Solicitação de Permissões do Dispositivo (apenas no próprio cadastro ou novo contato) */}
-              {!suggestTargetUser && (
-                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                        Permissões do Dispositivo
-                      </h4>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Libere acesso à agenda, câmera e notificações.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleRequestAllPermissions}
-                      className="min-h-[34px] px-3 py-1 bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-[11px] font-semibold rounded-lg whitespace-nowrap shrink-0"
-                    >
-                      Solicitar Tudo
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2">
-                    <button
-                      type="button"
-                      onClick={handleRequestAgendaPermission}
-                      className={`min-h-[40px] px-2 py-2 rounded-xl border text-[11px] font-semibold flex flex-col items-center justify-center gap-1 transition-colors ${
-                        agendaPerm === 'granted'
-                          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      <Calendar className="w-3.5 h-3.5" />
-                      <span>{agendaPerm === 'granted' ? 'Agenda ✓' : 'Agenda'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleRequestCameraPermission}
-                      className={`min-h-[40px] px-2 py-2 rounded-xl border text-[11px] font-semibold flex flex-col items-center justify-center gap-1 transition-colors ${
-                        cameraPerm === 'granted'
-                          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                          : cameraPerm === 'denied'
-                          ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
-                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      <Camera className="w-3.5 h-3.5" />
-                      <span>{cameraPerm === 'granted' ? 'Câmera ✓' : 'Câmera'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleRequestNotificationPermission}
-                      className={`min-h-[40px] px-2 py-2 rounded-xl border text-[11px] font-semibold flex flex-col items-center justify-center gap-1 transition-colors ${
-                        notifPerm === 'granted'
-                          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                          : notifPerm === 'denied'
-                          ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
-                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      <Bell className="w-3.5 h-3.5" />
-                      <span>{notifPerm === 'granted' ? 'Avisos ✓' : 'Notificações'}</span>
-                    </button>
-                  </div>
-
-                  {permFeedback && (
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 pt-0.5">
-                      {permFeedback}
-                    </p>
-                  )}
+              {contactImportNotice && (
+                <div className="p-3 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-200 text-xs rounded-xl border border-blue-200 dark:border-blue-800">
+                  {contactImportNotice}
                 </div>
               )}
 
@@ -1476,6 +1467,8 @@ export function ContactsView({
                         ? 'Enviar para Membro'
                         : editingUser
                         ? 'Salvar Meu Cadastro'
+                        : matchedCloudUser
+                        ? 'Vincular & Concluir'
                         : 'Adicionar Pessoa'}
                     </span>
                   </button>
@@ -1607,6 +1600,72 @@ export function ContactsView({
                 </div>
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Pix QR Code Modal */}
+      {pixQrModalUser && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn"
+          onClick={() => setPixQrModalUser(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-4 max-h-[92dvh] overflow-y-auto overscroll-contain"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <UserAvatar
+                  avatar={pixQrModalUser.avatar}
+                  name={pixQrModalUser.name}
+                  className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/40"
+                  textClassName="text-xl"
+                />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Pix para {pixQrModalUser.name}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 font-mono truncate">
+                    {pixQrModalUser.phone}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPixQrModalUser(null)}
+                className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-500 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Valor do Pix (Opcional — deixe em branco para valor livre)
+              </label>
+              <div className="relative">
+                <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 text-xs font-bold text-slate-400">
+                  R$
+                </span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="0,00"
+                  value={pixQrAmountInput}
+                  onChange={e => setPixQrAmountInput(formatCurrencyInput(e.target.value))}
+                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white tabular-nums font-bold focus:outline-none focus:ring-2 focus:ring-teal-500"
+                />
+              </div>
+            </div>
+
+            <PixQrBox
+              recipientName={pixQrModalUser.name}
+              pixKey={pixQrModalUser.pixKey}
+              recipientPhone={pixQrModalUser.phone}
+              amount={parseCurrencyInput(pixQrAmountInput)}
+              txid="TEDEVO"
+            />
           </div>
         </div>
       )}

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { User, NotificationItem, ProfileUpdateRequest, PhoneChangeRequest, ApkUpdateInfo } from '../types';
 import { UserAvatar } from './UserAvatar';
 import { phonesMatch } from '../utils/phone';
-import { X, Bell, CheckCircle2, ArrowRight, Check, UserCheck, Phone, CloudDownload, RefreshCw } from 'lucide-react';
+import { X, Bell, CheckCircle2, ArrowRight, Check, UserCheck, Phone, CloudDownload, RefreshCw, Trash2 } from 'lucide-react';
 
 interface NotificationsModalProps {
   currentUser: User;
@@ -15,6 +15,8 @@ interface NotificationsModalProps {
   onCheckApkUpdate?: () => Promise<ApkUpdateInfo | null>;
   onClose: () => void;
   onMarkRead: (id: string) => void;
+  onDeleteNotification?: (id: string) => Promise<void> | void;
+  onDeleteAllNotifications?: () => Promise<void> | void;
   onGoToDebts: () => void;
   onRespondProfileUpdate?: (
     id: string,
@@ -39,17 +41,49 @@ export function NotificationsModal({
   onCheckApkUpdate,
   onClose,
   onMarkRead,
+  onDeleteNotification,
+  onDeleteAllNotifications,
   onGoToDebts,
   onRespondProfileUpdate,
   onRespondPhoneChange
 }: NotificationsModalProps) {
   const myNotifs = notifications.filter(n => phonesMatch(n.recipientPhone, currentUser.phone));
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deletingAll, setDeletingAll] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [reauthRequestId, setReauthRequestId] = useState<string | null>(null);
   const [reauthAction, setReauthAction] = useState<'accept' | 'reject'>('accept');
   const [reauthPin, setReauthPin] = useState('');
   const [actionError, setActionError] = useState('');
   const [checkingCloudApk, setCheckingCloudApk] = useState(false);
+
+  const handleDeleteOne = async (id: string) => {
+    if (!onDeleteNotification) return;
+    setDeletingId(id);
+    setActionError('');
+    try {
+      await onDeleteNotification(id);
+    } catch (err: any) {
+      setActionError(err?.message || 'Erro ao excluir notificação.');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleConfirmDeleteAll = async () => {
+    if (!onDeleteAllNotifications) return;
+    setDeletingAll(true);
+    setActionError('');
+    try {
+      await onDeleteAllNotifications();
+      setConfirmClearAll(false);
+    } catch (err: any) {
+      setActionError(err?.message || 'Erro ao excluir notificações.');
+    } finally {
+      setDeletingAll(false);
+    }
+  };
 
   const getUserName = (phone: string) => {
     const u = users.find(user => phonesMatch(user.phone, phone));
@@ -146,6 +180,44 @@ export function NotificationsModal({
           </button>
         </div>
 
+        {myNotifs.length > 0 && onDeleteAllNotifications && (
+          <div className="mb-3 flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800 shrink-0">
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              {myNotifs.length} {myNotifs.length === 1 ? 'notificação' : 'notificações'}
+            </span>
+            {!confirmClearAll ? (
+              <button
+                type="button"
+                onClick={() => setConfirmClearAll(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-xs font-semibold transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Excluir todas</span>
+              </button>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={deletingAll}
+                  onClick={() => setConfirmClearAll(false)}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-semibold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingAll}
+                  onClick={handleConfirmDeleteAll}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-sm"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{deletingAll ? 'Excluindo...' : 'Confirmar excluir todas'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {actionError && (
           <div className="mb-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 shrink-0">
             {actionError}
@@ -191,18 +263,33 @@ export function NotificationsModal({
                     </span>
                   </div>
 
-                  {!n.read &&
-                    n.type !== 'profile_update_request' &&
-                    n.type !== 'phone_change_request' && (
-                    <button
-                      type="button"
-                      onClick={() => onMarkRead(n.id)}
-                      className="p-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-emerald-100 text-emerald-600 text-xs font-medium border border-slate-200 dark:border-slate-700 shrink-0"
-                      title="Marcar como lida"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                    </button>
-                  )}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!n.read &&
+                      n.type !== 'profile_update_request' &&
+                      n.type !== 'phone_change_request' && (
+                      <button
+                        type="button"
+                        onClick={() => onMarkRead(n.id)}
+                        className="p-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-emerald-100 text-emerald-600 text-xs font-medium border border-slate-200 dark:border-slate-700"
+                        title="Marcar como lida"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                      </button>
+                    )}
+
+                    {onDeleteNotification && (
+                      <button
+                        type="button"
+                        disabled={deletingId === n.id || deletingAll}
+                        onClick={() => handleDeleteOne(n.id)}
+                        className="p-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 text-xs font-medium border border-slate-200 dark:border-slate-700 transition-colors disabled:opacity-50"
+                        title="Excluir notificação"
+                        aria-label="Excluir notificação"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {n.type === 'apk_update' && (n.actionUrl || apkUpdate?.downloadUrl) && (

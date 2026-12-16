@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { User, Debt } from '../types';
 import { UserAvatar, copyToClipboard } from './UserAvatar';
 import { phonesMatch, normalizePhone } from '../utils/phone';
+import { formatBrl } from '../utils/currency';
 import { ArrowUpRight, ArrowDownLeft, DollarSign, X, ChevronDown, ChevronRight, Plus, Copy, Check } from 'lucide-react';
 
 export type KpiTopic = 'owe' | 'receive' | 'balance';
@@ -166,7 +167,7 @@ export function TopicDetailModal({
       return a.name.localeCompare(b.name);
     });
 
-  const formatMoney = (value: number) => `R$ ${value.toFixed(2)}`;
+  const formatMoney = (value: number) => `R$ ${formatBrl(value)}`;
 
   return (
     <div
