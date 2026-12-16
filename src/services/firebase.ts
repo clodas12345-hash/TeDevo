@@ -51,10 +51,13 @@ import { normalizePhone, phonesMatch, isApkUpdateAdmin, ADMIN_APK_UPDATE_PHONE }
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(
-  app,
-  firebaseConfig.firestoreDatabaseId || 'ai-studio-tedevo-7d8a47a2-4f24-4141-88f5-257ff7ffff58'
-);
+export const firebaseRuntimeConfig = {
+  projectId: firebaseConfig.projectId || 'adept-figure-463322-r2',
+  databaseId:
+    firebaseConfig.firestoreDatabaseId || 'ai-studio-tedevo-7d8a47a2-4f24-4141-88f5-257ff7ffff58',
+  apiKey: firebaseConfig.apiKey || ''
+};
+export const db = getFirestore(app, firebaseRuntimeConfig.databaseId);
 
 export enum OperationType {
   CREATE = 'create',

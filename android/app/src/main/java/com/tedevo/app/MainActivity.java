@@ -15,12 +15,28 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(TeDevoNotifyPlugin.class);
         super.onCreate(savedInstanceState);
+        TeDevoPushSyncHelper.ensureNotificationChannel(this);
         requestAllAppPermissions();
+        TeDevoPushSyncHelper.scheduleBackgroundSync(this, true);
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        TeDevoPushSyncHelper.scheduleBackgroundSync(this, true);
     }
 
     private void requestAllAppPermissions() {
         List<String> requiredPermissions = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requiredPermissions.add(Manifest.permission.POST_NOTIFICATIONS);
+            requiredPermissions.add(Manifest.permission.READ_MEDIA_IMAGES);
+        } else {
+            requiredPermissions.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+        }
+
         requiredPermissions.add(Manifest.permission.CAMERA);
         requiredPermissions.add(Manifest.permission.READ_CONTACTS);
         requiredPermissions.add(Manifest.permission.READ_PHONE_STATE);
@@ -32,13 +48,6 @@ public class MainActivity extends BridgeActivity {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             requiredPermissions.add(Manifest.permission.READ_PHONE_NUMBERS);
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            requiredPermissions.add(Manifest.permission.POST_NOTIFICATIONS);
-            requiredPermissions.add(Manifest.permission.READ_MEDIA_IMAGES);
-        } else {
-            requiredPermissions.add(Manifest.permission.READ_EXTERNAL_STORAGE);
         }
 
         List<String> missingPermissions = new ArrayList<>();

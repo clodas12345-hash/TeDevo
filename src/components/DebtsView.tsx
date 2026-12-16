@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { User, Debt, AutoReminderConfig } from '../types';
 import { phonesMatch, normalizePhone } from '../utils/phone';
+import { getPushPermissionStatus } from '../services/nativeNotifications';
 import {
   Plus,
   CheckCircle,
@@ -75,8 +76,12 @@ export function DebtsView({
     text: string;
   } | null>(null);
   const [pushPerm, setPushPerm] = useState<string>(
-    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+    typeof Notification !== 'undefined' ? Notification.permission : 'default'
   );
+
+  useEffect(() => {
+    getPushPermissionStatus().then(setPushPerm).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (autoReminderConfig) {

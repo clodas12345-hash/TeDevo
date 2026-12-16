@@ -1,4 +1,9 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
+import {
+  dispatchSystemNotification,
+  getPushPermissionStatus,
+  requestPushPermissionUnified
+} from '../services/nativeNotifications';
 import {
   Bell,
   Camera,
@@ -19,19 +24,23 @@ import {
 interface PermissionsModalProps {
   currentUserPhone?: string;
   onActivatePush?: () => Promise<NotificationPermission | 'unsupported'>;
+  onTestPushBanner?: (title?: string) => void;
   onClose: () => void;
 }
-
-const APP_LOGO = '/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png';
 
 export function PermissionsModal({
   currentUserPhone,
   onActivatePush,
+  onTestPushBanner,
   onClose
 }: PermissionsModalProps) {
   const [notificationStatus, setNotificationStatus] = useState<string>(
-    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+    typeof Notification !== 'undefined' ? Notification.permission : 'default'
   );
+
+  useEffect(() => {
+    getPushPermissionStatus().then(setNotificationStatus).catch(() => {});
+  }, []);
   const [cameraStatus, setCameraStatus] = useState<'idle' | 'granted' | 'denied'>('idle');
   const [locationStatus, setLocationStatus] = useState<'idle' | 'granted' | 'denied'>('idle');
   const [locationCoords, setLocationCoords] = useState<string | null>(null);
@@ -54,67 +63,53 @@ export function PermissionsModal({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
-  // 1. Notificações Push (Web Push + Service Worker)
+  // 1. Notificações Push (APK Nativo + Web Push)
   const handleRequestNotification = async () => {
     setGlobalFeedback('');
-    if (onActivatePush) {
-      const permission = await onActivatePush();
-      setNotificationStatus(permission);
-      if (permission === 'granted') {
-        try {
-          new Notification('TeDevo - Notificações Push Ativadas! 🔔', {
-            body: 'Você receberá alertas e lembretes de cobrança automaticamente no TeDevo.',
-            icon: APP_LOGO
-          });
-          setPushTestSent(true);
-        } catch {
-          // Ignore inside restricted frames
-        }
-      } else if (permission === 'denied') {
-        setGlobalFeedback('Permissão de notificações bloqueada no navegador/aparelho.');
-      }
-      return permission;
-    }
+    const permission = onActivatePush
+      ? await onActivatePush()
+      : await requestPushPermissionUnified();
+    setNotificationStatus(permission);
 
-    if ('Notification' in window) {
-      const permission = await Notification.requestPermission();
-      setNotificationStatus(permission);
-      if (permission === 'granted') {
-        new Notification('TeDevo - Notificações Ativadas! 🔔', {
-          body: 'Você receberá alertas sempre que cobrarem ou pagarem você no TeDevo.',
-          icon: APP_LOGO
-        });
-        setPushTestSent(true);
-      }
-      return permission;
+    if (permission === 'granted') {
+      onTestPushBanner?.('TeDevo - Notificações Push Ativadas! 🔔');
+      const sent = await dispatchSystemNotification({
+        id: `test_perm_${Date.now()}`,
+        title: 'TeDevo - Notificações Push Ativadas! 🔔',
+        body: 'Você receberá alertas e lembretes de cobrança automaticamente no TeDevo.'
+      });
+      setPushTestSent(true);
+      setGlobalFeedback(
+        sent
+          ? 'Notificações Push ativadas e enviadas para a barra de alertas!'
+          : 'Push ativado no app! Os alertas aparecerão em destaque na tela.'
+      );
+    } else if (permission === 'denied') {
+      setGlobalFeedback(
+        'Permissão de notificações bloqueada no aparelho/navegador. Libere nas configurações do app.'
+      );
+    } else if (permission === 'unsupported') {
+      setGlobalFeedback('Seu navegador não suporta push do sistema, mas os alertas no app continuam ativos.');
     }
-    setGlobalFeedback('Seu navegador não possui suporte à API de Notificações Push.');
-    return 'unsupported';
+    return permission;
   };
 
   const handleSendTestPush = async () => {
-    if ('Notification' in window && Notification.permission === 'granted') {
-      try {
-        if ('serviceWorker' in navigator) {
-          const reg = await navigator.serviceWorker.ready;
-          if (reg && 'showNotification' in reg) {
-            await reg.showNotification('TeDevo: Notificação Push de Teste 💸', {
-              body: 'Lembrete de cobrança ativo para dívidas pendentes.',
-              icon: APP_LOGO,
-              badge: APP_LOGO
-            });
-            setPushTestSent(true);
-            return;
-          }
-        }
-        new Notification('TeDevo: Notificação Push de Teste 💸', {
-          body: 'Lembrete de cobrança ativo para dívidas pendentes.',
-          icon: APP_LOGO
-        });
-        setPushTestSent(true);
-      } catch {
-        setGlobalFeedback('Notificação liberada, mas bloqueada pela janela incorporada atual.');
-      }
+    const currentPerm = await getPushPermissionStatus();
+    setNotificationStatus(currentPerm);
+    if (currentPerm === 'granted') {
+      onTestPushBanner?.('TeDevo: Notificação Push de Teste 💸');
+      const sent = await dispatchSystemNotification({
+        id: `test_push_${Date.now()}`,
+        title: 'TeDevo: Notificação Push de Teste 💸',
+        body: 'Lembrete de cobrança ativo para dívidas pendentes.'
+      });
+      setPushTestSent(true);
+      setGlobalFeedback(
+        sent
+          ? 'Push de teste enviado para a barra de notificações do celular!'
+          : 'Alerta exibido no app. Se estiver no navegador incorporado, libere as notificações do site.'
+      );
     } else {
       await handleRequestNotification();
     }

@@ -1,12 +1,13 @@
 import { User, NotificationItem } from '../types';
 import { phonesMatch } from '../utils/phone';
-import { Bell, LogOut, Users, Calendar, DollarSign, PieChart } from 'lucide-react';
+import { Bell, LogOut, Users, Calendar, DollarSign, PieChart, ShieldCheck } from 'lucide-react';
 
 interface NavbarProps {
   currentUser: User;
   activeTab: string;
   setActiveTab: (tab: string) => void;
   notifications: NotificationItem[];
+  pushPermission?: NotificationPermission | 'unsupported';
   onOpenNotifications: () => void;
   onOpenPermissions: () => void;
   onOpenAbout: () => void;
@@ -18,6 +19,7 @@ export function Navbar({
   activeTab,
   setActiveTab,
   notifications,
+  pushPermission = 'default',
   onOpenNotifications,
   onOpenPermissions,
   onOpenAbout,
@@ -103,9 +105,22 @@ export function Navbar({
             </button>
           </nav>
 
-          {/* Zone 3: Primary Actions (Notifications & Profile) */}
+          {/* Zone 3: Primary Actions (Permissions/Push, Notifications & Profile) */}
           <div className="flex items-center gap-1.5 sm:gap-2">
             <button
+              type="button"
+              onClick={onOpenPermissions}
+              className="relative p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors"
+              title="Permissões e Notificações Push"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              {pushPermission !== 'granted' && (
+                <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 bg-amber-500 rounded-full border-2 border-white dark:border-slate-900" />
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={onOpenNotifications}
               className="relative p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors"
               title="Notificações e Confirmações"

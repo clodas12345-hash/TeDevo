@@ -23,12 +23,45 @@ import { NotificationsModal } from './components/NotificationsModal';
 import { PermissionsModal } from './components/PermissionsModal';
 import { TopicDetailModal, KpiTopic } from './components/TopicDetailModal';
 import { AboutAppModal } from './components/AboutAppModal';
+import { PushBannerToast } from './components/PushBannerToast';
 import { IS_NATIVE_APK, IS_OFFLINE_PREVIEW } from './services/appRuntime';
-import { tedevoClient, AuthError, SyncStatusInfo } from './services/tedevoClient';
-import { phonesMatch } from './utils/phone';
-import { WifiOff, RefreshCw } from 'lucide-react';
+import { tedevoClient, SyncStatusInfo } from './services/tedevoClient';
+import {
+  dispatchSystemNotification,
+  getPushPermissionStatus,
+  markNativePushIds,
+  requestPushPermissionUnified,
+  saveNativePushSession
+} from './services/nativeNotifications';
+import { normalizePhone, phonesMatch } from './utils/phone';
+import { WifiOff, RefreshCw, BellRing } from 'lucide-react';
 
 const APP_LOGO = '/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png';
+
+function getPushedStorageKey(phone: string): string {
+  const clean = normalizePhone(phone) || phone;
+  return `tedevo_pushed_notifs_${clean}`;
+}
+
+function loadPushedIds(phone: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(getPushedStorageKey(phone));
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter(x => typeof x === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function savePushedIds(phone: string, ids: Set<string>): void {
+  try {
+    const trimmed = Array.from(ids).slice(-300);
+    localStorage.setItem(getPushedStorageKey(phone), JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -78,12 +111,19 @@ export default function App() {
   const [apkUpdate, setApkUpdate] = useState<ApkUpdateInfo | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusInfo>(() => tedevoClient.getSyncStatus());
   const [isSyncing, setIsSyncing] = useState(false);
+  const [pushBanners, setPushBanners] = useState<NotificationItem[]>([]);
+  const [pushPermStatus, setPushPermStatus] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+  );
 
-  const seenNotifIdsRef = useRef<Set<string> | null>(null);
+  const pushedNotifIdsRef = useRef<Set<string>>(new Set());
+  const activeBannerIdsRef = useRef<Set<string>>(new Set());
+  const bannerTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const currentUserPhoneRef = useRef<string | null>(currentUser?.phone || null);
   const currentUserIdRef = useRef<string | null>(currentUser?.id || null);
   const fetchSeqRef = useRef(0);
   const mutationVersionRef = useRef(0);
+  const autoReminderCheckInFlightRef = useRef(false);
 
   const [activeTab, setActiveTabState] = useState<string>('dashboard');
   const tabHistoryRef = useRef<string[]>(['dashboard']);
@@ -188,26 +228,32 @@ export default function App() {
     };
   }, []);
 
-  const showLocalPushNotification = async (notif: NotificationItem) => {
-    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-    const options: NotificationOptions = {
-      body: notif.message,
-      icon: APP_LOGO,
-      badge: APP_LOGO,
-      tag: notif.id
-    };
-    try {
-      if ('serviceWorker' in navigator) {
-        const reg = await navigator.serviceWorker.ready;
-        if (reg && 'showNotification' in reg) {
-          await reg.showNotification(notif.title, options);
-          return;
-        }
-      }
-      new Notification(notif.title, options);
-    } catch {
-      // Ignore notification display errors inside restricted frames
+  const dismissPushBanner = (id: string) => {
+    activeBannerIdsRef.current.delete(id);
+    if (bannerTimersRef.current[id]) {
+      clearTimeout(bannerTimersRef.current[id]);
+      delete bannerTimersRef.current[id];
     }
+    setPushBanners(prev => prev.filter(item => item.id !== id));
+  };
+
+  const enqueuePushBanner = (notif: NotificationItem) => {
+    if (activeBannerIdsRef.current.has(notif.id)) return;
+    activeBannerIdsRef.current.add(notif.id);
+    setPushBanners(prev => [notif, ...prev.filter(x => x.id !== notif.id)].slice(0, 3));
+    bannerTimersRef.current[notif.id] = setTimeout(() => {
+      dismissPushBanner(notif.id);
+    }, 8000);
+  };
+
+  const showLocalPushNotification = async (notif: NotificationItem): Promise<boolean> => {
+    enqueuePushBanner(notif);
+    return dispatchSystemNotification({
+      id: notif.id,
+      title: notif.title,
+      body: notif.message,
+      actionUrl: notif.actionUrl
+    });
   };
 
   const registerPushSubscription = async (phone: string) => {
@@ -289,17 +335,43 @@ export default function App() {
 
     const activePhone = currentUserPhoneRef.current;
     if (activePhone) {
-      const myNotifs = incomingNotifs.filter(
-        n => phonesMatch(n.recipientPhone, activePhone)
+      const myUnreadNotifs = incomingNotifs.filter(
+        n => phonesMatch(n.recipientPhone, activePhone) && !n.read
       );
-      if (seenNotifIdsRef.current === null) {
-        seenNotifIdsRef.current = new Set(myNotifs.map(n => n.id));
-      } else {
-        const unseen = myNotifs.filter(n => !n.read && !seenNotifIdsRef.current!.has(n.id));
-        unseen.slice(0, 3).forEach(n => {
-          showLocalPushNotification(n);
-        });
-        myNotifs.forEach(n => seenNotifIdsRef.current!.add(n.id));
+
+      if (pushedNotifIdsRef.current.size === 0) {
+        pushedNotifIdsRef.current = loadPushedIds(activePhone);
+      }
+
+      const toPush = myUnreadNotifs.filter(n => !pushedNotifIdsRef.current.has(n.id));
+      if (toPush.length > 0) {
+        const dispatchBatch = toPush.slice(0, 3);
+        const overflowIds = toPush.slice(3).map(n => n.id);
+
+        if (!IS_NATIVE_APK) {
+          dispatchBatch.forEach(n => {
+            showLocalPushNotification(n);
+            pushedNotifIdsRef.current.add(n.id);
+          });
+          overflowIds.forEach(id => pushedNotifIdsRef.current.add(id));
+          savePushedIds(activePhone, pushedNotifIdsRef.current);
+        } else {
+          // On Android APK, only mark IDs as natively pushed once OS notification succeeds
+          Promise.all(
+            dispatchBatch.map(async n => ({
+              id: n.id,
+              shown: await showLocalPushNotification(n)
+            }))
+          ).then(results => {
+            const shownIds = results.filter(r => r.shown).map(r => r.id);
+            if (shownIds.length > 0) {
+              shownIds.forEach(id => pushedNotifIdsRef.current.add(id));
+              overflowIds.forEach(id => pushedNotifIdsRef.current.add(id));
+              savePushedIds(activePhone, pushedNotifIdsRef.current);
+              markNativePushIds([...shownIds, ...overflowIds]);
+            }
+          });
+        }
       }
     }
   };
@@ -362,6 +434,7 @@ export default function App() {
     if (IS_NATIVE_APK) {
       CapacitorApp.addListener('appStateChange', ({ isActive }) => {
         if (isActive) {
+          getPushPermissionStatus().then(setPushPermStatus).catch(() => {});
           fetchData();
         }
       })
@@ -404,7 +477,11 @@ export default function App() {
   useEffect(() => {
     currentUserPhoneRef.current = currentUser?.phone || null;
     currentUserIdRef.current = currentUser?.id || null;
-    seenNotifIdsRef.current = null;
+    pushedNotifIdsRef.current = currentUser?.phone ? loadPushedIds(currentUser.phone) : new Set();
+
+    getPushPermissionStatus().then(setPushPermStatus).catch(() => {});
+    saveNativePushSession(currentUser?.phone || null);
+
     if (!currentUser?.phone) return;
 
     registerPushSubscription(currentUser.phone);
@@ -418,6 +495,33 @@ export default function App() {
 
     return () => clearInterval(intervalId);
   }, [currentUser?.phone, currentUser?.id]);
+
+  // Periodically check if the logged-in creditor has an enabled automatic reminder rule that is due
+  useEffect(() => {
+    if (!currentUser?.phone || IS_OFFLINE_PREVIEW) return;
+    const myConfig = autoReminderConfigs.find(c => phonesMatch(c.creditorPhone, currentUser.phone));
+    if (!myConfig?.enabled) return;
+
+    const freqMs = Math.max(1, Number(myConfig.frequencyHours) || 24) * 3600 * 1000;
+    const lastMs = myConfig.lastRunAt ? new Date(myConfig.lastRunAt).getTime() : 0;
+    if (isNaN(lastMs) || Date.now() - lastMs >= freqMs) {
+      if (autoReminderCheckInFlightRef.current) return;
+      autoReminderCheckInFlightRef.current = true;
+      tedevoClient
+        .saveAutoReminder({
+          creditorPhone: currentUser.phone,
+          enabled: true,
+          frequencyHours: myConfig.frequencyHours,
+          includeUnconfirmed: myConfig.includeUnconfirmed,
+          onlyNearOrOverdue: myConfig.onlyNearOrOverdue,
+          runImmediately: true
+        })
+        .catch(() => {})
+        .finally(() => {
+          autoReminderCheckInFlightRef.current = false;
+        });
+    }
+  }, [currentUser?.phone, autoReminderConfigs]);
 
   useEffect(() => {
     if (currentUser?.phone) {
@@ -677,10 +781,14 @@ export default function App() {
   };
 
   const handleRequestPushPermission = async (): Promise<NotificationPermission | 'unsupported'> => {
-    if (typeof Notification === 'undefined') return 'unsupported';
-    const perm = await Notification.requestPermission();
-    if (perm === 'granted' && currentUser?.phone && !IS_OFFLINE_PREVIEW) {
-      await registerPushSubscription(currentUser.phone);
+    const perm = await requestPushPermissionUnified();
+    setPushPermStatus(perm);
+    if (perm === 'granted' && currentUser?.phone) {
+      await saveNativePushSession(currentUser.phone);
+      if (!IS_OFFLINE_PREVIEW) {
+        await registerPushSubscription(currentUser.phone);
+      }
+      await fetchData();
     }
     return perm;
   };
@@ -777,13 +885,45 @@ export default function App() {
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         notifications={notifications}
+        pushPermission={pushPermStatus}
         onOpenNotifications={() => setShowNotifications(true)}
         onOpenPermissions={() => setShowPermissions(true)}
         onOpenAbout={() => setShowAboutApp(true)}
         onLogout={handleLogout}
       />
 
+      <PushBannerToast
+        banners={pushBanners}
+        onDismiss={dismissPushBanner}
+        onOpenNotification={notif => {
+          dismissPushBanner(notif.id);
+          if (notif.type === 'debt_request' || notif.type === 'payment_reminder') {
+            handleMarkRead(notif.id);
+            setActiveTab('debts');
+          } else {
+            setShowNotifications(true);
+          }
+        }}
+      />
+
       <main>
+        {IS_NATIVE_APK && pushPermStatus !== 'granted' && (
+          <div className="max-w-7xl mx-auto px-3.5 sm:px-6 pt-3">
+            <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-2xl p-3 flex items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2.5 text-amber-900 dark:text-amber-200">
+                <BellRing className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Ative a permissão de notificações do Android para o APK disparar avisos push no celular.</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleRequestPushPermission}
+                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-semibold shrink-0"
+              >
+                Ativar Push
+              </button>
+            </div>
+          </div>
+        )}
         {apkConnectionError && (
           <div className="max-w-7xl mx-auto px-3.5 sm:px-6 pt-3">
             <div className="bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-2xl p-3.5 flex items-center justify-between gap-3 text-xs">
@@ -952,6 +1092,20 @@ export default function App() {
         <PermissionsModal
           currentUserPhone={currentUser.phone}
           onActivatePush={handleRequestPushPermission}
+          onTestPushBanner={title => {
+            const testNotif: NotificationItem = {
+              id: `test_${Date.now()}`,
+              recipientPhone: currentUser.phone,
+              senderPhone: currentUser.phone,
+              type: 'payment_reminder',
+              title: title || 'TeDevo: Notificação Push de Teste 💸',
+              message: 'Lembrete de cobrança ativo para dívidas e atualizações.',
+              relatedId: 'test_push',
+              read: true,
+              createdAt: new Date().toISOString()
+            };
+            showLocalPushNotification(testNotif);
+          }}
           onClose={() => setShowPermissions(false)}
         />
       )}
