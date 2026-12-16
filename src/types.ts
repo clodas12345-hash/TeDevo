@@ -98,8 +98,12 @@ export interface ApkUpdateInfo {
   publishedAt: string;
 }
 
+export const OFFICIAL_APK_FILE_ID = '1P2yZUTL6kSTm5DQPeL9NnYXHPavcYvDe';
+export const OFFICIAL_APK_FOLDER_ID = '1OD5MB_Hp_HoLf4PZwlW7UPoNmW4jOd9I';
 export const OFFICIAL_APK_DRIVE_URL =
   'https://drive.google.com/drive/folders/1OD5MB_Hp_HoLf4PZwlW7UPoNmW4jOd9I';
+export const OFFICIAL_APK_DIRECT_DOWNLOAD_URL =
+  'https://drive.google.com/uc?export=download&confirm=t&id=1P2yZUTL6kSTm5DQPeL9NnYXHPavcYvDe';
 
 export interface AutoReminderConfig {
   creditorPhone: string;

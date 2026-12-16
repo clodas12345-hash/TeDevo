@@ -142,36 +142,32 @@ export function AboutAppModal({ apkUpdate, onCheckApkUpdate, onClose }: AboutApp
                   <div className="text-slate-700 dark:text-slate-300">
                     <strong className="text-indigo-800 dark:text-indigo-200">v{apkUpdate.version}</strong> · {apkUpdate.message}
                   </div>
-                  <a
-                    href={toDirectApkDownloadUrl(apkUpdate.downloadUrl || OFFICIAL_APK_DRIVE_URL)}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  <button
+                    type="button"
                     onClick={() => {
-                      triggerApkDownload(apkUpdate.downloadUrl || OFFICIAL_APK_DRIVE_URL).catch(() => {});
+                      triggerApkDownload(apkUpdate.downloadUrl || OFFICIAL_APK_DRIVE_URL);
                     }}
-                    className="w-full min-h-[38px] px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-sm"
+                    className="w-full min-h-[42px] px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs font-bold inline-flex items-center justify-center gap-2 transition-all shadow-md active:scale-[0.98]"
                   >
                     <CloudDownload className="w-4 h-4" />
-                    <span>Baixar APK v{apkUpdate.version} (Download Automático)</span>
-                  </a>
+                    <span>Baixar APK v{apkUpdate.version} no Drive</span>
+                  </button>
                 </div>
               ) : (
                 <div className="space-y-2">
                   <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                    {checkFeedback || 'Baixe automaticamente a versão oficial do APK diretamente pelo Google Drive.'}
+                    {checkFeedback || 'Baixe a versão oficial do APK diretamente pelo Google Drive.'}
                   </p>
-                  <a
-                    href={toDirectApkDownloadUrl(OFFICIAL_APK_DRIVE_URL)}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  <button
+                    type="button"
                     onClick={() => {
-                      triggerApkDownload(OFFICIAL_APK_DRIVE_URL).catch(() => {});
+                      triggerApkDownload(OFFICIAL_APK_DRIVE_URL);
                     }}
-                    className="w-full min-h-[38px] px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-sm"
+                    className="w-full min-h-[42px] px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs font-bold inline-flex items-center justify-center gap-2 transition-all shadow-md active:scale-[0.98]"
                   >
                     <CloudDownload className="w-4 h-4" />
                     <span>Baixar APK Direto do Drive</span>
-                  </a>
+                  </button>
                 </div>
               )}
 

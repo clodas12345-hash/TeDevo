@@ -328,19 +328,17 @@ export function NotificationsModal({
                         <span>Verificar Nuvem</span>
                       </button>
                     )}
-                    <a
-                      href={toDirectApkDownloadUrl(n.actionUrl || apkUpdate?.downloadUrl || OFFICIAL_APK_DRIVE_URL)}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <button
+                      type="button"
                       onClick={() => {
                         onMarkRead(n.id);
-                        triggerApkDownload(n.actionUrl || apkUpdate?.downloadUrl || OFFICIAL_APK_DRIVE_URL).catch(() => {});
+                        triggerApkDownload(n.actionUrl || apkUpdate?.downloadUrl || OFFICIAL_APK_DRIVE_URL);
                       }}
-                      className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm"
+                      className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95"
                     >
                       <CloudDownload className="w-3.5 h-3.5" />
-                      <span>Baixar APK (Download Direto)</span>
-                    </a>
+                      <span>Baixar APK Direto</span>
+                    </button>
                   </div>
                 )}
 

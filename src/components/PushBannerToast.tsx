@@ -55,19 +55,17 @@ export function PushBannerToast({
                   <ArrowRight className="w-3 h-3" />
                 </div>
                 {isApk && (
-                  <a
-                    href={toDirectApkDownloadUrl(notif.actionUrl)}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  <button
+                    type="button"
                     onClick={e => {
                       e.stopPropagation();
-                      triggerApkDownload(notif.actionUrl).catch(() => {});
+                      triggerApkDownload(notif.actionUrl);
                     }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold shadow-xs"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-[10px] font-bold shadow-xs active:scale-95"
                   >
                     <CloudDownload className="w-3 h-3" />
                     <span>Baixar APK Direto</span>
-                  </a>
+                  </button>
                 )}
               </div>
             </button>

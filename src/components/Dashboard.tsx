@@ -172,7 +172,7 @@ export function Dashboard({
         {
           version: apkVersion.trim(),
           message: apkMessage.trim(),
-          downloadUrl: apkDownloadUrl.trim() || OFFICIAL_APK_DRIVE_URL
+          downloadUrl: toDirectApkDownloadUrl(apkDownloadUrl.trim() || OFFICIAL_APK_DRIVE_URL)
         },
         !sessionVerified && apkPin.trim() ? apkPin.trim() : undefined
       );
@@ -339,18 +339,16 @@ export function Dashboard({
                 Buscar na Nuvem
               </button>
             )}
-            <a
-              href={toDirectApkDownloadUrl(apkUpdate.downloadUrl || OFFICIAL_APK_DRIVE_URL)}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
               onClick={() => {
-                triggerApkDownload(apkUpdate.downloadUrl || OFFICIAL_APK_DRIVE_URL).catch(() => {});
+                triggerApkDownload(apkUpdate.downloadUrl || OFFICIAL_APK_DRIVE_URL);
               }}
-              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm"
+              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm active:scale-95"
             >
               <CloudDownload className="w-3.5 h-3.5" />
               <span>Baixar APK Direto</span>
-            </a>
+            </button>
           </div>
         </div>
       )}

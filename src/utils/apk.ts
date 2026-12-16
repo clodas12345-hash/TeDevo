@@ -1,4 +1,13 @@
-import { OFFICIAL_APK_DRIVE_URL } from '../types';
+import { OFFICIAL_APK_DRIVE_URL, OFFICIAL_APK_FILE_ID } from '../types';
+import { openExternalSystemUrl } from '../services/nativeNotifications';
+import { IS_NATIVE_APK } from '../services/appRuntime';
+import { registerPlugin } from '@capacitor/core';
+
+interface TeDevoPluginExtension {
+  downloadApkDirect(options: { url?: string; fileId?: string }): Promise<{ success: boolean; downloadUrl?: string }>;
+}
+
+const TeDevoPluginExt = IS_NATIVE_APK ? registerPlugin<TeDevoPluginExtension>('TeDevoNotify') : null;
 
 export function extractGoogleDriveFileId(url?: string | null): string | null {
   if (!url) return null;
@@ -41,8 +50,8 @@ export function extractGoogleDriveFolderId(url?: string | null): string | null {
 }
 
 /**
- * Returns a direct download URL that automatically downloads the APK file
- * without requiring the user to navigate the Google Drive folder UI.
+ * Returns a direct download URL that automatically downloads the APK file.
+ * NEVER returns relative paths (like /api/...) to prevent Capacitor WebView navigation/crashes!
  */
 export function toDirectApkDownloadUrl(url?: string | null): string {
   const target = (url || '').trim() || OFFICIAL_APK_DRIVE_URL;
@@ -58,19 +67,27 @@ export function toDirectApkDownloadUrl(url?: string | null): string {
     return `https://drive.google.com/uc?export=download&confirm=t&id=${fileId}`;
   }
 
-  // 3. If it's a Google Drive folder or relative/api link, route to our backend auto-downloader
-  const folderId = extractGoogleDriveFolderId(target);
-  if (folderId) {
-    return `/api/apk/download?url=${encodeURIComponent(target)}`;
+  // 3. Fallback to the official APK file ID if folder URL or empty
+  return `https://drive.google.com/uc?export=download&confirm=t&id=${OFFICIAL_APK_FILE_ID}`;
+}
+
+/**
+ * Dispatches an automatic APK file download in the browser or Android system.
+ * Uses native downloadApkDirect Plugin in APK so DownloadManager handles background download with zero WebView flash.
+ */
+export async function triggerApkDownload(url?: string | null): Promise<void> {
+  const target = (url || '').trim() || OFFICIAL_APK_DRIVE_URL;
+  if (IS_NATIVE_APK && TeDevoPluginExt) {
+    try {
+      await TeDevoPluginExt.downloadApkDirect({ url: target, fileId: OFFICIAL_APK_FILE_ID });
+      return;
+    } catch {
+      // Fallback
+    }
   }
 
-  // 4. If it's already a direct .apk file link on another server:
-  if (/^https?:\/\/.*\.apk(\?.*)?$/i.test(target)) {
-    return target;
-  }
-
-  // Fallback to backend resolver endpoint
-  return `/api/apk/download?url=${encodeURIComponent(target)}`;
+  const directUrl = toDirectApkDownloadUrl(target);
+  await openExternalSystemUrl(directUrl);
 }
 
 /**
@@ -95,56 +112,12 @@ export async function resolveDriveFolderFile(
       return await res.json();
     }
   } catch {
-    // offline or local preview
+    // Offline or mobile
   }
 
   return {
     found: false,
-    message: 'Não foi possível verificar a pasta no momento.'
+    message: 'Nenhum arquivo APK detectado na pasta ainda.'
   };
 }
 
-/**
- * Dispatches an automatic APK file download in the browser or APK.
- */
-export async function triggerApkDownload(url?: string | null): Promise<void> {
-  const directUrl = toDirectApkDownloadUrl(url);
-
-  // If the direct URL is ready (i.e. Direct Google Drive UC link)
-  if (directUrl.startsWith('https://drive.google.com/uc?') || directUrl.endsWith('.apk')) {
-    const a = document.createElement('a');
-    a.href = directUrl;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.download = 'TeDevo.apk';
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-      document.body.removeChild(a);
-    }, 1500);
-    return;
-  }
-
-  // Otherwise, try resolving folder file or open the server redirect
-  try {
-    const resolved = await resolveDriveFolderFile(url);
-    if (resolved.found && resolved.directUrl) {
-      const a = document.createElement('a');
-      a.href = resolved.directUrl;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      a.download = resolved.fileName || 'TeDevo.apk';
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => {
-        document.body.removeChild(a);
-      }, 1500);
-      return;
-    }
-  } catch {
-    // fallback below
-  }
-
-  // Fallback: navigate directly to `/api/apk/download`
-  window.open(directUrl, '_blank', 'noopener,noreferrer');
-}

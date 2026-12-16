@@ -2,14 +2,17 @@ package com.tedevo.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.DownloadManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.provider.ContactsContract;
 import android.provider.Settings;
+import android.widget.Toast;
 import androidx.activity.result.ActivityResult;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -225,6 +228,169 @@ public class TeDevoNotifyPlugin extends Plugin {
             ret.put("dispatched", dispatched);
             call.resolve(ret);
         });
+    }
+
+    public static final String DEFAULT_APK_FILE_ID = "1P2yZUTL6kSTm5DQPeL9NnYXHPavcYvDe";
+
+    private String extractDriveFileId(String url) {
+        if (url == null || url.trim().isEmpty()) return null;
+        String clean = url.trim();
+        java.util.regex.Matcher m1 = java.util.regex.Pattern.compile("/file/d/([a-zA-Z0-9_-]{20,})").matcher(clean);
+        if (m1.find()) return m1.group(1);
+        if (!clean.contains("/folders/")) {
+            java.util.regex.Matcher m2 = java.util.regex.Pattern.compile("[?&]id=([a-zA-Z0-9_-]{20,})").matcher(clean);
+            if (m2.find()) return m2.group(1);
+        }
+        java.util.regex.Matcher m3 = java.util.regex.Pattern.compile("/open\\?[^#]*\\bid=([a-zA-Z0-9_-]{20,})").matcher(clean);
+        if (m3.find()) return m3.group(1);
+        java.util.regex.Matcher m4 = java.util.regex.Pattern.compile("/uc\\?[^#]*\\bid=([a-zA-Z0-9_-]{20,})").matcher(clean);
+        if (m4.find()) return m4.group(1);
+        return null;
+    }
+
+    private String resolveDirectGoogleDriveDownloadUrl(String fileId) {
+        if (fileId == null || fileId.trim().isEmpty()) {
+            fileId = DEFAULT_APK_FILE_ID;
+        }
+        try {
+            String testUrl = "https://drive.usercontent.google.com/download?id=" + fileId + "&export=download";
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(testUrl).openConnection();
+            conn.setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+            );
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            conn.setInstanceFollowRedirects(true);
+
+            int status = conn.getResponseCode();
+            String disposition = conn.getHeaderField("Content-Disposition");
+            if (status == 200 && disposition != null && disposition.contains("filename")) {
+                return testUrl;
+            }
+
+            java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(conn.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line);
+                if (sb.length() > 60000) break;
+            }
+            reader.close();
+
+            java.util.regex.Pattern p = java.util.regex.Pattern.compile("name=[\"']uuid[\"']\\s+value=[\"']([^\"']+)[\"']");
+            java.util.regex.Matcher m = p.matcher(sb.toString());
+            if (m.find()) {
+                String uuid = m.group(1);
+                return "https://drive.usercontent.google.com/download?id=" + fileId + "&export=download&confirm=t&uuid=" + uuid;
+            }
+        } catch (Exception ignored) {
+        }
+        return "https://drive.google.com/uc?export=download&confirm=t&id=" + fileId;
+    }
+
+    @PluginMethod
+    public void downloadApkDirect(PluginCall call) {
+        String input = call.getString("url", "");
+        if (input == null || input.trim().isEmpty()) {
+            input = call.getString("fileId", "");
+        }
+        final String targetInput = input != null ? input.trim() : "";
+
+        executor.execute(() -> {
+            Context context = getContext();
+            String fileId = DEFAULT_APK_FILE_ID;
+            if (!targetInput.isEmpty()) {
+                String extracted = extractDriveFileId(targetInput);
+                if (extracted != null && !extracted.isEmpty()) {
+                    fileId = extracted;
+                }
+            }
+
+            String finalDownloadUrl = resolveDirectGoogleDriveDownloadUrl(fileId);
+            boolean enqueued = false;
+
+            if (context != null) {
+                try {
+                    DownloadManager dm = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
+                    if (dm != null) {
+                        DownloadManager.Request request = new DownloadManager.Request(Uri.parse(finalDownloadUrl));
+                        request.setTitle("TeDevo Atualização");
+                        request.setDescription("Baixando app-release.apk...");
+                        request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                        request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "app-release.apk");
+                        request.setMimeType("application/vnd.android.package-archive");
+                        request.setAllowedOverMetered(true);
+                        request.setAllowedOverRoaming(true);
+                        request.setAllowedNetworkTypes(
+                            DownloadManager.Request.NETWORK_WIFI | DownloadManager.Request.NETWORK_MOBILE
+                        );
+                        dm.enqueue(request);
+                        enqueued = true;
+                    }
+                } catch (Exception ignored) {
+                }
+
+                // Also launch system browser intent to ensure download starts immediately on all OEM devices
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(finalDownloadUrl));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(intent);
+                } catch (Exception ignored) {
+                }
+
+                if (getActivity() != null) {
+                    final boolean wasEnqueued = enqueued;
+                    getActivity().runOnUiThread(() -> {
+                        try {
+                            Toast.makeText(
+                                context,
+                                wasEnqueued
+                                    ? "Baixando atualização do TeDevo... Acompanhe na barra de notificações."
+                                    : "Abrindo download da atualização do TeDevo...",
+                                Toast.LENGTH_LONG
+                            ).show();
+                        } catch (Exception ignored) {}
+                    });
+                }
+            }
+
+            JSObject ret = new JSObject();
+            ret.put("success", true);
+            ret.put("downloadUrl", finalDownloadUrl);
+            ret.put("enqueued", enqueued);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void openUrl(PluginCall call) {
+        String url = call.getString("url", "");
+        if (url == null || url.trim().isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("opened", false);
+            call.resolve(ret);
+            return;
+        }
+
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Context context = getContext();
+            if (context != null) {
+                context.startActivity(intent);
+                JSObject ret = new JSObject();
+                ret.put("opened", true);
+                call.resolve(ret);
+                return;
+            }
+        } catch (Exception ex) {
+            // Fallback
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("opened", false);
+        call.resolve(ret);
     }
 
     @PluginMethod

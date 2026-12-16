@@ -19,6 +19,8 @@ interface TeDevoNotifyPlugin {
   }): Promise<{ saved: boolean }>;
   markIdsPushed(options: { ids: string[] }): Promise<{ ok: boolean }>;
   checkPendingNow(): Promise<{ dispatched: number }>;
+  openUrl(options: { url: string }): Promise<{ opened: boolean }>;
+  downloadApkDirect(options: { url?: string; fileId?: string }): Promise<{ success: boolean; downloadUrl?: string; enqueued?: boolean }>;
 }
 
 const TeDevoNotify = IS_NATIVE_APK
@@ -138,3 +140,33 @@ export async function dispatchSystemNotification(options: {
     return false;
   }
 }
+
+export async function openExternalSystemUrl(url: string): Promise<boolean> {
+  const target = (url || '').trim();
+  if (!target) return false;
+
+  if (IS_NATIVE_APK && TeDevoNotify) {
+    try {
+      const res = await TeDevoNotify.openUrl({ url: target });
+      if (res?.opened) return true;
+    } catch {
+      // Fallback below
+    }
+  }
+
+  try {
+    const a = document.createElement('a');
+    a.href = target;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+    }, 500);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
