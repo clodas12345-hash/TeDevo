@@ -98,6 +98,9 @@ export interface ApkUpdateInfo {
   publishedAt: string;
 }
 
+export const OFFICIAL_APK_DRIVE_URL =
+  'https://drive.google.com/drive/folders/1OD5MB_Hp_HoLf4PZwlW7UPoNmW4jOd9I';
+
 export interface AutoReminderConfig {
   creditorPhone: string;
   enabled: boolean;

@@ -14,6 +14,10 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
@@ -87,6 +91,7 @@ public final class TeDevoPushSyncHelper {
                     channel.setDescription(CHANNEL_DESC);
                     channel.enableVibration(true);
                     channel.enableLights(true);
+                    channel.setLightColor(0xFF0A47A9);
                     channel.setShowBadge(true);
                     channel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
                     manager.createNotificationChannel(channel);
@@ -139,21 +144,18 @@ public final class TeDevoPushSyncHelper {
         );
 
         int smallIcon = R.drawable.ic_stat_tedevo;
-        Bitmap largeIcon = null;
-        try {
-            largeIcon = BitmapFactory.decodeResource(
-                context.getResources(),
-                R.drawable.tedevo_official_logo
-            );
-        } catch (Exception ignored) {
-        }
+        Bitmap largeIcon = createColorfulLogoBitmap(context);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(smallIcon)
             .setColor(0xFF0A47A9)
             .setContentTitle(safeTitle)
             .setContentText(safeBody)
-            .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
+            .setStyle(
+                new NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(safeTitle)
+                    .bigText(safeBody)
+            )
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
@@ -171,6 +173,49 @@ public final class TeDevoPushSyncHelper {
         } catch (SecurityException ex) {
             Log.w(TAG, "SecurityException posting notification", ex);
             return false;
+        }
+    }
+
+    private static Bitmap createColorfulLogoBitmap(Context context) {
+        if (context == null) return null;
+        Bitmap source = null;
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            opts.inSampleSize = 2;
+            source = BitmapFactory.decodeResource(
+                context.getResources(),
+                R.drawable.tedevo_official_logo,
+                opts
+            );
+            if (source == null) {
+                opts.inSampleSize = 1;
+                source = BitmapFactory.decodeResource(
+                    context.getResources(),
+                    R.mipmap.ic_launcher_foreground,
+                    opts
+                );
+            }
+        } catch (Exception ignored) {
+        }
+        if (source == null) return null;
+
+        try {
+            int size = 256;
+            Bitmap output = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(output);
+
+            // Solid opaque white background (no transparency)
+            canvas.drawColor(Color.WHITE);
+
+            float inset = 8f;
+            RectF dest = new RectF(inset, inset, size - inset, size - inset);
+            Paint imgPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            canvas.drawBitmap(source, null, dest, imgPaint);
+
+            return output;
+        } catch (Exception ignored) {
+            return source;
         }
     }
 

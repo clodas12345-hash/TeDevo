@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { ApkUpdateInfo } from '../types';
-import { X, ShieldCheck, BellRing, QrCode, Users, ZoomIn, CloudDownload, RefreshCw } from 'lucide-react';
+import { ApkUpdateInfo, OFFICIAL_APK_DRIVE_URL } from '../types';
+import { toDirectApkDownloadUrl, triggerApkDownload } from '../utils/apk';
+import { X, ShieldCheck, BellRing, QrCode, Users, CloudDownload, RefreshCw } from 'lucide-react';
 
 interface AboutAppModalProps {
   apkUpdate?: ApkUpdateInfo | null;
@@ -51,7 +52,7 @@ export function AboutAppModal({ apkUpdate, onCheckApkUpdate, onClose }: AboutApp
               <button
                 type="button"
                 onClick={() => setExpandedLogo(true)}
-                className="group relative w-14 h-14 rounded-2xl bg-white p-1.5 border border-slate-200 dark:border-slate-700 shadow-sm shrink-0 overflow-hidden cursor-zoom-in hover:scale-105 hover:border-blue-400 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                className="w-14 h-14 rounded-2xl bg-white p-1 border border-slate-200 dark:border-slate-700 shadow-sm shrink-0 overflow-hidden cursor-zoom-in hover:scale-105 hover:border-blue-400 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                 title="Clique para ampliar a logo em tamanho real"
                 aria-label="Ampliar logo do TeDevo"
               >
@@ -60,9 +61,6 @@ export function AboutAppModal({ apkUpdate, onCheckApkUpdate, onClose }: AboutApp
                   alt="Logo TeDevo"
                   className="w-full h-full object-contain"
                 />
-                <span className="absolute bottom-1 right-1 w-5 h-5 rounded-md bg-slate-900/75 text-white flex items-center justify-center opacity-80 group-hover:opacity-100 transition-opacity">
-                  <ZoomIn className="w-3 h-3" />
-                </span>
               </button>
               <div>
                 <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-tight">
@@ -120,54 +118,69 @@ export function AboutAppModal({ apkUpdate, onCheckApkUpdate, onClose }: AboutApp
               </div>
             </div>
 
-            {(apkUpdate || onCheckApkUpdate) && (
-              <div className="p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 space-y-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 font-bold text-indigo-900 dark:text-indigo-200">
-                    <CloudDownload className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                    <span>Atualização do APK na Nuvem</span>
-                  </div>
-                  {onCheckApkUpdate && (
-                    <button
-                      type="button"
-                      disabled={checkingUpdate}
-                      onClick={handleCheckUpdate}
-                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 font-semibold inline-flex items-center gap-1 hover:bg-indigo-100/60"
-                    >
-                      <RefreshCw className={`w-3 h-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
-                      <span>{checkingUpdate ? 'Buscando...' : 'Buscar na Nuvem'}</span>
-                    </button>
-                  )}
+            <div className="p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-bold text-indigo-900 dark:text-indigo-200">
+                  <CloudDownload className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>Atualização do APK na Nuvem</span>
                 </div>
-
-                {apkUpdate ? (
-                  <div className="space-y-2">
-                    <div className="text-slate-700 dark:text-slate-300">
-                      <strong className="text-indigo-800 dark:text-indigo-200">v{apkUpdate.version}</strong> · {apkUpdate.message}
-                    </div>
-                    <a
-                      href={apkUpdate.downloadUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full min-h-[38px] px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-                    >
-                      <CloudDownload className="w-4 h-4" />
-                      <span>Baixar APK v{apkUpdate.version} na Nuvem</span>
-                    </a>
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                    {checkFeedback || 'Toque em "Buscar na Nuvem" para verificar se há uma nova versão do aplicativo.'}
-                  </p>
-                )}
-
-                {apkUpdate && checkFeedback && (
-                  <p className="text-[11px] text-indigo-700 dark:text-indigo-300 font-medium">
-                    {checkFeedback}
-                  </p>
+                {onCheckApkUpdate && (
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={handleCheckUpdate}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 font-semibold inline-flex items-center gap-1 hover:bg-indigo-100/60"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                    <span>{checkingUpdate ? 'Buscando...' : 'Buscar na Nuvem'}</span>
+                  </button>
                 )}
               </div>
-            )}
+
+              {apkUpdate ? (
+                <div className="space-y-2">
+                  <div className="text-slate-700 dark:text-slate-300">
+                    <strong className="text-indigo-800 dark:text-indigo-200">v{apkUpdate.version}</strong> · {apkUpdate.message}
+                  </div>
+                  <a
+                    href={toDirectApkDownloadUrl(apkUpdate.downloadUrl || OFFICIAL_APK_DRIVE_URL)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => {
+                      triggerApkDownload(apkUpdate.downloadUrl || OFFICIAL_APK_DRIVE_URL).catch(() => {});
+                    }}
+                    className="w-full min-h-[38px] px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-sm"
+                  >
+                    <CloudDownload className="w-4 h-4" />
+                    <span>Baixar APK v{apkUpdate.version} (Download Automático)</span>
+                  </a>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    {checkFeedback || 'Baixe automaticamente a versão oficial do APK diretamente pelo Google Drive.'}
+                  </p>
+                  <a
+                    href={toDirectApkDownloadUrl(OFFICIAL_APK_DRIVE_URL)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => {
+                      triggerApkDownload(OFFICIAL_APK_DRIVE_URL).catch(() => {});
+                    }}
+                    className="w-full min-h-[38px] px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-sm"
+                  >
+                    <CloudDownload className="w-4 h-4" />
+                    <span>Baixar APK Direto do Drive</span>
+                  </a>
+                </div>
+              )}
+
+              {apkUpdate && checkFeedback && (
+                <p className="text-[11px] text-indigo-700 dark:text-indigo-300 font-medium">
+                  {checkFeedback}
+                </p>
+              )}
+            </div>
           </div>
 
           {/* Pinned Footer */}

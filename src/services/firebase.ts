@@ -45,7 +45,8 @@ import {
   ProfileUpdateRequest,
   PhoneChangeRequest,
   ApkUpdateInfo,
-  AutoReminderConfig
+  AutoReminderConfig,
+  OFFICIAL_APK_DRIVE_URL
 } from '../types';
 import { normalizePhone, phonesMatch, isApkUpdateAdmin, ADMIN_APK_UPDATE_PHONE } from '../utils/phone';
 import {
@@ -2317,7 +2318,7 @@ export const firebaseDbService = {
 
     const version = (payload.version || '').trim();
     const message = (payload.message || '').trim();
-    const downloadUrl = (payload.downloadUrl || '').trim();
+    const downloadUrl = (payload.downloadUrl || '').trim() || OFFICIAL_APK_DRIVE_URL;
     if (!version || !message || !/^https?:\/\//i.test(downloadUrl)) {
       throw new Error('Informe versão, mensagem e o link completo (https://...) do APK na nuvem.');
     }

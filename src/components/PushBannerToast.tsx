@@ -1,5 +1,6 @@
 import { NotificationItem } from '../types';
-import { X, ArrowRight } from 'lucide-react';
+import { X, ArrowRight, CloudDownload } from 'lucide-react';
+import { toDirectApkDownloadUrl, triggerApkDownload } from '../utils/apk';
 
 const APP_LOGO = '/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png';
 
@@ -48,9 +49,26 @@ export function PushBannerToast({
               <p className="text-[11px] text-slate-300 mt-0.5 line-clamp-2 leading-snug">
                 {notif.message}
               </p>
-              <div className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-400">
-                <span>{isApk ? 'Ver atualização' : 'Abrir notificação'}</span>
-                <ArrowRight className="w-3 h-3" />
+              <div className="mt-1.5 flex items-center gap-2.5 flex-wrap">
+                <div className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-400">
+                  <span>{isApk ? 'Ver detalhes' : 'Abrir notificação'}</span>
+                  <ArrowRight className="w-3 h-3" />
+                </div>
+                {isApk && (
+                  <a
+                    href={toDirectApkDownloadUrl(notif.actionUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={e => {
+                      e.stopPropagation();
+                      triggerApkDownload(notif.actionUrl).catch(() => {});
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold shadow-xs"
+                  >
+                    <CloudDownload className="w-3 h-3" />
+                    <span>Baixar APK Direto</span>
+                  </a>
+                )}
               </div>
             </button>
 

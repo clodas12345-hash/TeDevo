@@ -1,8 +1,11 @@
 import { useState } from 'react';
-import { User, NotificationItem, ProfileUpdateRequest, PhoneChangeRequest, ApkUpdateInfo } from '../types';
+import { User, NotificationItem, ProfileUpdateRequest, PhoneChangeRequest, ApkUpdateInfo, OFFICIAL_APK_DRIVE_URL } from '../types';
+import { toDirectApkDownloadUrl, triggerApkDownload } from '../utils/apk';
 import { UserAvatar } from './UserAvatar';
 import { phonesMatch } from '../utils/phone';
-import { X, Bell, CheckCircle2, ArrowRight, Check, UserCheck, Phone, CloudDownload, RefreshCw, Trash2 } from 'lucide-react';
+import { X, CheckCircle2, ArrowRight, Check, UserCheck, Phone, CloudDownload, RefreshCw, Trash2 } from 'lucide-react';
+
+const APP_LOGO = '/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png';
 
 interface NotificationsModalProps {
   currentUser: User;
@@ -159,8 +162,12 @@ export function NotificationsModal({
       >
         <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800 mb-4 shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 rounded-xl flex items-center justify-center">
-              <Bell className="w-5 h-5" />
+            <div className="w-11 h-11 rounded-2xl bg-white p-0.5 border border-slate-200 dark:border-slate-700 shadow-xs flex items-center justify-center shrink-0 overflow-hidden">
+              <img
+                src={APP_LOGO}
+                alt="TeDevo"
+                className="w-full h-full object-contain"
+              />
             </div>
             <div>
               <h3 className="text-xl font-bold text-slate-900 dark:text-white">
@@ -246,21 +253,30 @@ export function NotificationsModal({
                 }`}
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                        {n.title}
-                      </h4>
-                      {!n.read && (
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                      )}
+                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                    <div className="w-9 h-9 rounded-xl bg-white p-0.5 border border-slate-200 dark:border-slate-700 shadow-xs flex items-center justify-center shrink-0 overflow-hidden mt-0.5">
+                      <img
+                        src={APP_LOGO}
+                        alt="TeDevo"
+                        className="w-full h-full object-contain"
+                      />
                     </div>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-                      {n.message}
-                    </p>
-                    <span className="text-[10px] text-slate-400 mt-2 block">
-                      De: {senderName} ({n.senderPhone}) · {new Date(n.createdAt).toLocaleDateString()}
-                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                          {n.title}
+                        </h4>
+                        {!n.read && (
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                        {n.message}
+                      </p>
+                      <span className="text-[10px] text-slate-400 mt-2 block">
+                        De: {senderName} ({n.senderPhone}) · {new Date(n.createdAt).toLocaleDateString()}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -292,7 +308,7 @@ export function NotificationsModal({
                   </div>
                 </div>
 
-                {n.type === 'apk_update' && (n.actionUrl || apkUpdate?.downloadUrl) && (
+                {n.type === 'apk_update' && (
                   <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700/60 flex flex-wrap items-center justify-end gap-2">
                     {onCheckApkUpdate && (
                       <button
@@ -313,14 +329,17 @@ export function NotificationsModal({
                       </button>
                     )}
                     <a
-                      href={n.actionUrl || apkUpdate?.downloadUrl}
+                      href={toDirectApkDownloadUrl(n.actionUrl || apkUpdate?.downloadUrl || OFFICIAL_APK_DRIVE_URL)}
                       target="_blank"
                       rel="noopener noreferrer"
-                      onClick={() => onMarkRead(n.id)}
+                      onClick={() => {
+                        onMarkRead(n.id);
+                        triggerApkDownload(n.actionUrl || apkUpdate?.downloadUrl || OFFICIAL_APK_DRIVE_URL).catch(() => {});
+                      }}
                       className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm"
                     >
                       <CloudDownload className="w-3.5 h-3.5" />
-                      <span>Baixar APK na Nuvem</span>
+                      <span>Baixar APK (Download Direto)</span>
                     </a>
                   </div>
                 )}

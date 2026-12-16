@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { User, Debt, Payment, ProfileUpdateRequest, PhoneChangeRequest, ApkUpdateInfo } from '../types';
+import { User, Debt, Payment, ProfileUpdateRequest, PhoneChangeRequest, ApkUpdateInfo, OFFICIAL_APK_DRIVE_URL } from '../types';
+import { toDirectApkDownloadUrl, triggerApkDownload, resolveDriveFolderFile } from '../utils/apk';
 import { KpiTopic } from './TopicDetailModal';
 import { UserAvatar } from './UserAvatar';
 import { SyncStatusInfo, tedevoClient } from '../services/tedevoClient';
@@ -80,9 +81,12 @@ export function Dashboard({
   const [showApkBroadcast, setShowApkBroadcast] = useState(false);
   const [apkVersion, setApkVersion] = useState(apkUpdate?.version || '1.1.0');
   const [apkMessage, setApkMessage] = useState('');
-  const [apkDownloadUrl, setApkDownloadUrl] = useState(apkUpdate?.downloadUrl || '');
+  const [apkDownloadUrl, setApkDownloadUrl] = useState(
+    apkUpdate?.downloadUrl || OFFICIAL_APK_DRIVE_URL
+  );
   const [apkPin, setApkPin] = useState('');
   const [publishingApk, setPublishingApk] = useState(false);
+  const [checkingDriveFolder, setCheckingDriveFolder] = useState(false);
   const [apkFeedback, setApkFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Calculate totals using normalized phone matching
@@ -168,7 +172,7 @@ export function Dashboard({
         {
           version: apkVersion.trim(),
           message: apkMessage.trim(),
-          downloadUrl: apkDownloadUrl.trim()
+          downloadUrl: apkDownloadUrl.trim() || OFFICIAL_APK_DRIVE_URL
         },
         !sessionVerified && apkPin.trim() ? apkPin.trim() : undefined
       );
@@ -336,13 +340,16 @@ export function Dashboard({
               </button>
             )}
             <a
-              href={apkUpdate.downloadUrl}
+              href={toDirectApkDownloadUrl(apkUpdate.downloadUrl || OFFICIAL_APK_DRIVE_URL)}
               target="_blank"
               rel="noopener noreferrer"
-              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+              onClick={() => {
+                triggerApkDownload(apkUpdate.downloadUrl || OFFICIAL_APK_DRIVE_URL).catch(() => {});
+              }}
+              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm"
             >
               <CloudDownload className="w-3.5 h-3.5" />
-              <span>Baixar APK</span>
+              <span>Baixar APK Direto</span>
             </a>
           </div>
         </div>
@@ -391,17 +398,62 @@ export function Dashboard({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    Link na Nuvem do APK (https://...)
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Link na Nuvem do APK (Google Drive)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={checkingDriveFolder}
+                        onClick={async () => {
+                          setCheckingDriveFolder(true);
+                          setApkFeedback(null);
+                          try {
+                            const res = await resolveDriveFolderFile(apkDownloadUrl);
+                            if (res.found && res.directUrl) {
+                              setApkDownloadUrl(res.directUrl);
+                              setApkFeedback({
+                                ok: true,
+                                text: `Arquivo "${res.fileName || 'APK'}" detectado na pasta! Link direto de download aplicado automaticamente.`
+                              });
+                            } else {
+                              setApkFeedback({
+                                ok: false,
+                                text:
+                                  res.message ||
+                                  'Nenhum arquivo APK detectado na pasta ainda. Se você já subiu o arquivo, cole o link direto de compartilhamento dele aqui.'
+                              });
+                            }
+                          } finally {
+                            setCheckingDriveFolder(false);
+                          }
+                        }}
+                        className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
+                      >
+                        <RefreshCw className={`w-2.5 h-2.5 ${checkingDriveFolder ? 'animate-spin' : ''}`} />
+                        <span>{checkingDriveFolder ? 'Detectando...' : 'Detectar APK na Pasta'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setApkDownloadUrl(OFFICIAL_APK_DRIVE_URL)}
+                        className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                      >
+                        Usar Pasta do Drive
+                      </button>
+                    </div>
+                  </div>
                   <input
                     type="url"
                     required
-                    placeholder="https://..."
+                    placeholder={OFFICIAL_APK_DRIVE_URL}
                     value={apkDownloadUrl}
                     onChange={e => setApkDownloadUrl(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white"
                   />
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    Ao salvar o link da pasta ou do arquivo, o aplicativo inicia o download direto do APK automaticamente para todos os membros.
+                  </p>
                 </div>
               </div>
               <div>

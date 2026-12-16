@@ -619,10 +619,159 @@ app.get('/api/data', (req, res) => {
   });
 });
 
+const OFFICIAL_APK_DRIVE_URL =
+  'https://drive.google.com/drive/folders/1OD5MB_Hp_HoLf4PZwlW7UPoNmW4jOd9I';
+
+function extractGoogleDriveFileId(url?: string | null): string | null {
+  if (!url) return null;
+  const clean = url.trim();
+  const fileMatch = clean.match(/\/file\/d\/([a-zA-Z0-9_-]{20,})/);
+  if (fileMatch) return fileMatch[1];
+  if (!clean.includes('/folders/')) {
+    const idMatch = clean.match(/[?&]id=([a-zA-Z0-9_-]{20,})/);
+    if (idMatch) return idMatch[1];
+  }
+  const openMatch = clean.match(/\/open\?[^#]*\bid=([a-zA-Z0-9_-]{20,})/);
+  if (openMatch) return openMatch[1];
+  const ucMatch = clean.match(/\/uc\?[^#]*\bid=([a-zA-Z0-9_-]{20,})/);
+  if (ucMatch) return ucMatch[1];
+  return null;
+}
+
+function extractGoogleDriveFolderId(url?: string | null): string | null {
+  if (!url) return null;
+  const clean = url.trim();
+  const folderMatch = clean.match(/\/folders\/([a-zA-Z0-9_-]{20,})/);
+  if (folderMatch) return folderMatch[1];
+  if (clean.includes('/folders/') || clean.includes('drive_folder') || clean.includes('embeddedfolderview')) {
+    const idMatch = clean.match(/[?&]id=([a-zA-Z0-9_-]{20,})/);
+    if (idMatch) return idMatch[1];
+  }
+  return null;
+}
+
+async function findFileInDriveFolder(folderId: string): Promise<{ fileId: string; fileName?: string } | null> {
+  const sources = [
+    `https://drive.google.com/embeddedfolderview?id=${folderId}#list`,
+    `https://drive.google.com/drive/folders/${folderId}`
+  ];
+  for (const src of sources) {
+    try {
+      const res = await fetch(src, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7'
+        }
+      });
+      if (!res.ok) continue;
+      const html = await res.text();
+
+      // Look for files ending in .apk
+      const apkMatch =
+        html.match(/\["([a-zA-Z0-9_-]{25,45})",null,"([^"]+\.apk)"/i) ||
+        html.match(/href="https:\/\/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]{25,45})\/[^"]*"\s*[^>]*>([^<]*\.apk)/i);
+      if (apkMatch) {
+        return { fileId: apkMatch[1], fileName: apkMatch[2] };
+      }
+
+      // Look for direct download link in embeddedfolderview
+      const ucMatch = html.match(/\/uc\?(?:[^"'\s>]*&)?id=([a-zA-Z0-9_-]{25,45})/);
+      if (ucMatch) {
+        return { fileId: ucMatch[1] };
+      }
+
+      // Look for any file link in embeddedfolderview
+      const fileMatch = html.match(/\/file\/d\/([a-zA-Z0-9_-]{25,45})/);
+      if (fileMatch) {
+        return { fileId: fileMatch[1] };
+      }
+    } catch {
+      // Continue to next source
+    }
+  }
+  return null;
+}
+
 // Cloud APK Update Check & Exclusive Admin Broadcast (only 11953292570)
 app.get('/api/apk-update', (req, res) => {
   const data = loadData();
   res.json({ apkUpdate: data.apkUpdate || null });
+});
+
+app.get('/api/apk/resolve-drive', async (req, res) => {
+  const targetUrl =
+    typeof req.query?.url === 'string' && req.query.url.trim()
+      ? req.query.url.trim()
+      : OFFICIAL_APK_DRIVE_URL;
+
+  const fileId = extractGoogleDriveFileId(targetUrl);
+  if (fileId) {
+    return res.json({
+      found: true,
+      fileId,
+      directUrl: `https://drive.google.com/uc?export=download&confirm=t&id=${fileId}`
+    });
+  }
+
+  const folderId = extractGoogleDriveFolderId(targetUrl);
+  if (folderId) {
+    const found = await findFileInDriveFolder(folderId);
+    if (found?.fileId) {
+      return res.json({
+        found: true,
+        fileId: found.fileId,
+        fileName: found.fileName,
+        directUrl: `https://drive.google.com/uc?export=download&confirm=t&id=${found.fileId}`
+      });
+    }
+    return res.json({
+      found: false,
+      folderId,
+      message: 'Nenhum arquivo APK detectado na pasta ainda.'
+    });
+  }
+
+  return res.json({ found: false, message: 'URL não reconhecida como Google Drive.' });
+});
+
+app.get('/api/apk/download', async (req, res) => {
+  const data = loadData();
+  const rawUrl =
+    typeof req.query?.url === 'string' && req.query.url.trim()
+      ? req.query.url.trim()
+      : data.apkUpdate?.downloadUrl || OFFICIAL_APK_DRIVE_URL;
+
+  // 1. If it's already a direct Google Drive export download link:
+  if (rawUrl.includes('/uc?') && rawUrl.includes('export=download')) {
+    const finalUrl = rawUrl.includes('confirm=t') ? rawUrl : `${rawUrl}&confirm=t`;
+    return res.redirect(302, finalUrl);
+  }
+
+  // 2. Is it a Google Drive file link?
+  const fileId = extractGoogleDriveFileId(rawUrl);
+  if (fileId) {
+    return res.redirect(302, `https://drive.google.com/uc?export=download&confirm=t&id=${fileId}`);
+  }
+
+  // 3. Is it a Google Drive folder?
+  const folderId = extractGoogleDriveFolderId(rawUrl);
+  if (folderId) {
+    const found = await findFileInDriveFolder(folderId);
+    if (found?.fileId) {
+      return res.redirect(302, `https://drive.google.com/uc?export=download&confirm=t&id=${found.fileId}`);
+    }
+    // Fallback if empty folder: redirect to Google Drive folder page
+    return res.redirect(302, `https://drive.google.com/drive/folders/${folderId}`);
+  }
+
+  // 4. Any other direct URL:
+  if (/^https?:\/\//i.test(rawUrl)) {
+    return res.redirect(302, rawUrl);
+  }
+
+  res.redirect(302, OFFICIAL_APK_DRIVE_URL);
 });
 
 app.post('/api/apk-update', async (req, res) => {

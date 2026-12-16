@@ -6,13 +6,11 @@ import {
 } from '../services/nativeNotifications';
 import { pickDeviceContact } from '../services/nativeContacts';
 import {
-  Bell,
   Camera,
   Mic,
   Calendar,
   FileText,
   CheckCircle2,
-  Smartphone,
   X,
   Play,
   Square,
@@ -21,6 +19,8 @@ import {
   Phone,
   ShieldCheck
 } from 'lucide-react';
+
+const APP_LOGO = '/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png';
 
 interface PermissionsModalProps {
   currentUserPhone?: string;
@@ -314,8 +314,12 @@ export function PermissionsModal({
         {/* Pinned Header */}
         <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 shrink-0 bg-white dark:bg-slate-900 z-10">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 rounded-xl flex items-center justify-center text-xl shadow-inner shrink-0">
-              <Smartphone className="w-5 h-5" />
+            <div className="w-10 h-10 rounded-xl bg-white p-0.5 border border-slate-200 dark:border-slate-700 shadow-xs flex items-center justify-center shrink-0 overflow-hidden">
+              <img
+                src={APP_LOGO}
+                alt="TeDevo"
+                className="w-full h-full object-contain"
+              />
             </div>
             <div>
               <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-tight">
@@ -375,8 +379,12 @@ export function PermissionsModal({
           {/* 1. Notificações Push */}
           <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 flex items-center justify-center shrink-0">
-                <Bell className="w-5 h-5" />
+              <div className="w-10 h-10 rounded-xl bg-white p-0.5 border border-slate-200 dark:border-slate-700 shadow-xs flex items-center justify-center shrink-0 overflow-hidden">
+                <img
+                  src={APP_LOGO}
+                  alt="TeDevo"
+                  className="w-full h-full object-contain"
+                />
               </div>
               <div>
                 <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
