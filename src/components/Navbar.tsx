@@ -1,6 +1,6 @@
 import { User, NotificationItem } from '../types';
 import { phonesMatch } from '../utils/phone';
-import { Bell, LogOut, Users, Calendar, DollarSign, PieChart, ShieldCheck } from 'lucide-react';
+import { Bell, LogOut, Users, Calendar, DollarSign, PieChart, Settings } from 'lucide-react';
 
 interface NavbarProps {
   currentUser: User;
@@ -9,7 +9,7 @@ interface NavbarProps {
   notifications: NotificationItem[];
   pushPermission?: NotificationPermission | 'unsupported';
   onOpenNotifications: () => void;
-  onOpenPermissions: () => void;
+  onOpenSettings: () => void;
   onOpenAbout: () => void;
   onLogout: () => void;
 }
@@ -21,7 +21,7 @@ export function Navbar({
   notifications,
   pushPermission = 'default',
   onOpenNotifications,
-  onOpenPermissions,
+  onOpenSettings,
   onOpenAbout,
   onLogout
 }: NavbarProps) {
@@ -109,11 +109,12 @@ export function Navbar({
           <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
-              onClick={onOpenPermissions}
+              onClick={onOpenSettings}
               className="relative p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-colors"
-              title="Permissões e Notificações Push"
+              title="Configurações"
+              aria-label="Abrir configurações"
             >
-              <ShieldCheck className="w-4 h-4" />
+              <Settings className="w-4 h-4" />
               {pushPermission !== 'granted' && (
                 <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 bg-amber-500 rounded-full border-2 border-white dark:border-slate-900" />
               )}

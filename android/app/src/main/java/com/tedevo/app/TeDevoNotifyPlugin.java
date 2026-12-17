@@ -299,16 +299,27 @@ public class TeDevoNotifyPlugin extends Plugin {
 
         executor.execute(() -> {
             Context context = getContext();
-            String fileId = DEFAULT_APK_FILE_ID;
-            if (!targetInput.isEmpty()) {
-                String extracted = extractDriveFileId(targetInput);
-                if (extracted != null && !extracted.isEmpty()) {
-                    fileId = extracted;
+            boolean isDriveUrl =
+                targetInput.isEmpty() ||
+                targetInput.contains("drive.google.com") ||
+                targetInput.contains("drive.usercontent.google.com");
+
+            String finalDownloadUrl;
+            if (!isDriveUrl && (targetInput.startsWith("https://") || targetInput.startsWith("http://"))) {
+                finalDownloadUrl = targetInput;
+            } else {
+                String fileId = DEFAULT_APK_FILE_ID;
+                if (!targetInput.isEmpty()) {
+                    String extracted = extractDriveFileId(targetInput);
+                    if (extracted != null && !extracted.isEmpty()) {
+                        fileId = extracted;
+                    }
                 }
+                finalDownloadUrl = resolveDirectGoogleDriveDownloadUrl(fileId);
             }
 
-            String finalDownloadUrl = resolveDirectGoogleDriveDownloadUrl(fileId);
             boolean enqueued = false;
+            String destFileName = "TeDevo-" + (System.currentTimeMillis() / 1000L) + ".apk";
 
             if (context != null) {
                 try {
@@ -316,9 +327,9 @@ public class TeDevoNotifyPlugin extends Plugin {
                     if (dm != null) {
                         DownloadManager.Request request = new DownloadManager.Request(Uri.parse(finalDownloadUrl));
                         request.setTitle("TeDevo Atualização");
-                        request.setDescription("Baixando app-release.apk...");
+                        request.setDescription("Baixando nova versão do TeDevo...");
                         request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                        request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "app-release.apk");
+                        request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, destFileName);
                         request.setMimeType("application/vnd.android.package-archive");
                         request.setAllowedOverMetered(true);
                         request.setAllowedOverRoaming(true);
@@ -331,12 +342,14 @@ public class TeDevoNotifyPlugin extends Plugin {
                 } catch (Exception ignored) {
                 }
 
-                // Also launch system browser intent to ensure download starts immediately on all OEM devices
-                try {
-                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(finalDownloadUrl));
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    context.startActivity(intent);
-                } catch (Exception ignored) {
+                // Fallback to system browser only if DownloadManager enqueue failed or for Drive confirmation URLs
+                if (!enqueued || isDriveUrl) {
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(finalDownloadUrl));
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        context.startActivity(intent);
+                    } catch (Exception ignored) {
+                    }
                 }
 
                 if (getActivity() != null) {

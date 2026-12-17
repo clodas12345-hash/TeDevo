@@ -20,7 +20,7 @@ import { ContactsView } from './components/ContactsView';
 import { AddDebtModal } from './components/AddDebtModal';
 import { PaymentModal } from './components/PaymentModal';
 import { NotificationsModal } from './components/NotificationsModal';
-import { PermissionsModal } from './components/PermissionsModal';
+import { SettingsModal, SettingsTab } from './components/SettingsModal';
 import { TopicDetailModal, KpiTopic } from './components/TopicDetailModal';
 import { AboutAppModal } from './components/AboutAppModal';
 import { PushBannerToast } from './components/PushBannerToast';
@@ -141,14 +141,20 @@ export default function App() {
   const [showPayment, setShowPayment] = useState(false);
   const [selectedDebtForPayment, setSelectedDebtForPayment] = useState<Debt | null>(null);
   const [showNotifications, setShowNotifications] = useState(false);
-  const [showPermissions, setShowPermissions] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('cloud');
   const [showAboutApp, setShowAboutApp] = useState(false);
   const [selectedTopic, setSelectedTopic] = useState<KpiTopic | null>(null);
+
+  const openSettings = (tab: SettingsTab = 'cloud') => {
+    setSettingsTab(tab);
+    setShowSettings(true);
+  };
 
   // Keep a reference to current state so the single listener instance accesses fresh values
   const stateRef = useRef({
     showAboutApp,
-    showPermissions,
+    showSettings,
     showNotifications,
     showPayment,
     showAddDebt,
@@ -159,7 +165,7 @@ export default function App() {
   useEffect(() => {
     stateRef.current = {
       showAboutApp,
-      showPermissions,
+      showSettings,
       showNotifications,
       showPayment,
       showAddDebt,
@@ -180,8 +186,8 @@ export default function App() {
         setShowAboutApp(false);
         return;
       }
-      if (current.showPermissions) {
-        setShowPermissions(false);
+      if (current.showSettings) {
+        setShowSettings(false);
         return;
       }
       if (current.showNotifications) {
@@ -392,10 +398,14 @@ export default function App() {
 
       applySnapshot(data);
     } catch (err: any) {
-      if (IS_NATIVE_APK && err?.isNetworkError) {
-        setApkConnectionError(
-          err.message || 'Sem conexão com a internet. O aplicativo requer conexão para sincronizar.'
-        );
+      if (err?.isNetworkError) {
+        if (IS_NATIVE_APK) {
+          setApkConnectionError(
+            err.message || 'Sem conexão com a internet. O aplicativo requer conexão para sincronizar.'
+          );
+        } else {
+          console.warn('Firebase sync unavailable (network/offline):', err.message);
+        }
       } else {
         console.error('Error fetching data:', err);
       }
@@ -862,15 +872,8 @@ export default function App() {
     await fetchData();
   };
 
-  const handleCheckCloudApkUpdate = async () => {
-    const res = await tedevoClient.getApkUpdate();
-    setApkUpdate(res.apkUpdate || null);
-    await fetchData();
-    return res.apkUpdate || null;
-  };
-
   const handlePublishApkUpdate = async (
-    payload: { version: string; message: string; downloadUrl: string },
+    payload: { version?: string; message?: string; downloadUrl: string },
     pinForReauth?: string
   ) => {
     if (!currentUser) throw new Error('Usuário não conectado.');
@@ -898,7 +901,26 @@ export default function App() {
     }
   };
 
+  const handleUploadApkFile = async (
+    file: File,
+    version?: string,
+    onProgress?: (pct: number) => void
+  ) => {
+    if (!currentUser) throw new Error('Usuário não conectado.');
+    return tedevoClient.uploadApkFile(file, {
+      senderPhone: currentUser.phone,
+      version,
+      onProgress
+    });
+  };
 
+  const handleDeleteApkUpdate = async () => {
+    if (!currentUser) throw new Error('Usuário não conectado.');
+    const res = await tedevoClient.deleteApkUpdate(currentUser.phone);
+    setApkUpdate(null);
+    await fetchData();
+    return res;
+  };
 
   if (!currentUser) {
     return <LoginModal onLogin={handleLogin} />;
@@ -913,7 +935,7 @@ export default function App() {
         notifications={notifications}
         pushPermission={pushPermStatus}
         onOpenNotifications={() => setShowNotifications(true)}
-        onOpenPermissions={() => setShowPermissions(true)}
+        onOpenSettings={() => openSettings('cloud')}
         onOpenAbout={() => setShowAboutApp(true)}
         onLogout={handleLogout}
       />
@@ -987,10 +1009,8 @@ export default function App() {
             syncStatus={syncStatus}
             isSyncing={isSyncing}
             apkUpdate={apkUpdate}
-            sessionVerified={sessionVerified}
             onManualSync={handleManualSync}
-            onCheckApkUpdate={handleCheckCloudApkUpdate}
-            onPublishApkUpdate={handlePublishApkUpdate}
+            onOpenSettings={openSettings}
             onOpenAddDebt={() => {
               setInitialDebtValues(undefined);
               setShowAddDebt(true);
@@ -1000,7 +1020,6 @@ export default function App() {
               setShowPayment(true);
             }}
             onSelectTab={setActiveTab}
-            onOpenPermissions={() => setShowPermissions(true)}
             onOpenNotifications={() => setShowNotifications(true)}
             onOpenTopic={setSelectedTopic}
           />
@@ -1023,9 +1042,8 @@ export default function App() {
               setShowPayment(true);
             }}
             onConfirmDebt={handleConfirmDebt}
-            onSaveAutoReminder={handleSaveAutoReminder}
             onSendReminders={handleSendDebtReminders}
-            onRequestPushPermission={handleRequestPushPermission}
+            onOpenReminderSettings={() => openSettings('reminders')}
           />
         )}
 
@@ -1105,7 +1123,6 @@ export default function App() {
           phoneChangeRequests={phoneChangeRequests}
           sessionVerified={sessionVerified}
           apkUpdate={apkUpdate}
-          onCheckApkUpdate={handleCheckCloudApkUpdate}
           onClose={() => setShowNotifications(false)}
           onMarkRead={handleMarkRead}
           onDeleteNotification={handleDeleteNotification}
@@ -1116,9 +1133,22 @@ export default function App() {
         />
       )}
 
-      {showPermissions && (
-        <PermissionsModal
-          currentUserPhone={currentUser.phone}
+      {showSettings && (
+        <SettingsModal
+          initialTab={settingsTab}
+          currentUser={currentUser}
+          syncStatus={syncStatus}
+          isSyncing={isSyncing}
+          apkUpdate={apkUpdate}
+          sessionVerified={sessionVerified}
+          autoReminderConfig={autoReminderConfigs.find(
+            c => phonesMatch(c.creditorPhone, currentUser.phone)
+          )}
+          onManualSync={handleManualSync}
+          onUploadApkFile={handleUploadApkFile}
+          onPublishApkUpdate={handlePublishApkUpdate}
+          onDeleteApkUpdate={handleDeleteApkUpdate}
+          onSaveAutoReminder={handleSaveAutoReminder}
           onActivatePush={handleRequestPushPermission}
           onTestPushBanner={title => {
             const testNotif: NotificationItem = {
@@ -1134,16 +1164,12 @@ export default function App() {
             };
             showLocalPushNotification(testNotif);
           }}
-          onClose={() => setShowPermissions(false)}
+          onClose={() => setShowSettings(false)}
         />
       )}
 
       {showAboutApp && (
-        <AboutAppModal
-          apkUpdate={apkUpdate}
-          onCheckApkUpdate={handleCheckCloudApkUpdate}
-          onClose={() => setShowAboutApp(false)}
-        />
+        <AboutAppModal onClose={() => setShowAboutApp(false)} />
       )}
 
       {selectedTopic && (

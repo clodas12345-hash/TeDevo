@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { User, Debt, Payment, ProfileUpdateRequest, PhoneChangeRequest, ApkUpdateInfo, OFFICIAL_APK_DRIVE_URL } from '../types';
-import { toDirectApkDownloadUrl, triggerApkDownload, resolveDriveFolderFile } from '../utils/apk';
+import { User, Debt, Payment, ProfileUpdateRequest, PhoneChangeRequest, ApkUpdateInfo } from '../types';
+import { triggerApkDownload } from '../utils/apk';
 import { KpiTopic } from './TopicDetailModal';
 import { UserAvatar } from './UserAvatar';
-import { SyncStatusInfo, tedevoClient } from '../services/tedevoClient';
-import { phonesMatch, isApkUpdateAdmin } from '../utils/phone';
+import { SyncStatusInfo } from '../services/tedevoClient';
+import { phonesMatch } from '../utils/phone';
 import { formatBrl } from '../utils/currency';
 import {
   ArrowUpRight,
@@ -21,8 +21,7 @@ import {
   UserCheck,
   Phone,
   CloudDownload,
-  Megaphone,
-  Server
+  Settings
 } from 'lucide-react';
 
 interface DashboardProps {
@@ -35,18 +34,12 @@ interface DashboardProps {
   syncStatus?: SyncStatusInfo;
   isSyncing?: boolean;
   apkUpdate?: ApkUpdateInfo | null;
-  sessionVerified?: boolean;
   onManualSync?: () => Promise<void> | void;
-  onCheckApkUpdate?: () => Promise<ApkUpdateInfo | null>;
-  onPublishApkUpdate?: (
-    payload: { version: string; message: string; downloadUrl: string },
-    pinForReauth?: string
-  ) => Promise<{ success: boolean; apkUpdate: ApkUpdateInfo; notifiedCount: number; pushDeliveredCount: number }>;
+  onOpenSettings?: (tab?: 'cloud' | 'reminders' | 'permissions') => void;
   onOpenAddDebt: () => void;
   onOpenPayment: () => void;
   onQuickDiarista?: () => void;
   onSelectTab: (tab: string) => void;
-  onOpenPermissions?: () => void;
   onOpenNotifications?: () => void;
   onOpenTopic?: (topic: KpiTopic) => void;
 }
@@ -61,33 +54,15 @@ export function Dashboard({
   syncStatus,
   isSyncing = false,
   apkUpdate,
-  sessionVerified = false,
   onManualSync,
-  onCheckApkUpdate,
-  onPublishApkUpdate,
+  onOpenSettings,
   onOpenAddDebt,
   onOpenPayment,
   onSelectTab,
   onOpenNotifications,
   onOpenTopic
 }: DashboardProps) {
-  const [showServerConfig, setShowServerConfig] = useState(false);
-  const [serverUrlInput, setServerUrlInput] = useState(syncStatus?.serverUrl || '');
-  const [testingServer, setTestingServer] = useState(false);
-  const [serverTestMsg, setServerTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
-
-  // Admin APK Broadcast state (11953292570 only)
-  const isAdmin = isApkUpdateAdmin(currentUser.phone);
-  const [showApkBroadcast, setShowApkBroadcast] = useState(false);
-  const [apkVersion, setApkVersion] = useState(apkUpdate?.version || '1.1.0');
-  const [apkMessage, setApkMessage] = useState('');
-  const [apkDownloadUrl, setApkDownloadUrl] = useState(
-    apkUpdate?.downloadUrl || OFFICIAL_APK_DRIVE_URL
-  );
-  const [apkPin, setApkPin] = useState('');
-  const [publishingApk, setPublishingApk] = useState(false);
-  const [checkingDriveFolder, setCheckingDriveFolder] = useState(false);
-  const [apkFeedback, setApkFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [reconnecting, setReconnecting] = useState(false);
 
   // Calculate totals using normalized phone matching
   const myConfirmedDebts = debts.filter(
@@ -141,54 +116,13 @@ export function Dashboard({
   const isCloudConnected = syncStatus?.mode === 'cloud';
   const isLocalFallback = syncStatus?.mode === 'local_fallback';
 
-  const handleTestAndSaveServer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setTestingServer(true);
-    setServerTestMsg(null);
+  const handleReconnect = async () => {
+    if (!onManualSync) return;
+    setReconnecting(true);
     try {
-      const target = serverUrlInput.trim();
-      const result = await tedevoClient.testCloudConnection(target || undefined);
-      setServerTestMsg({ ok: result.ok, text: result.message });
-      if (result.ok && onManualSync) {
-        await onManualSync();
-      }
-    } catch (err: any) {
-      setServerTestMsg({
-        ok: false,
-        text: err?.message || 'Não foi possível conectar neste endereço.'
-      });
+      await onManualSync();
     } finally {
-      setTestingServer(false);
-    }
-  };
-
-  const handlePublishApk = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onPublishApkUpdate) return;
-    setPublishingApk(true);
-    setApkFeedback(null);
-    try {
-      const res = await onPublishApkUpdate(
-        {
-          version: apkVersion.trim(),
-          message: apkMessage.trim(),
-          downloadUrl: toDirectApkDownloadUrl(apkDownloadUrl.trim() || OFFICIAL_APK_DRIVE_URL)
-        },
-        !sessionVerified && apkPin.trim() ? apkPin.trim() : undefined
-      );
-      setApkFeedback({
-        ok: true,
-        text: `Notificação v${res.apkUpdate.version} enviada para ${res.notifiedCount} membro(s)!`
-      });
-      setApkMessage('');
-      setApkPin('');
-    } catch (err: any) {
-      setApkFeedback({
-        ok: false,
-        text: err?.message || 'Erro ao publicar atualização do APK.'
-      });
-    } finally {
-      setPublishingApk(false);
+      setReconnecting(false);
     }
   };
 
@@ -224,9 +158,9 @@ export function Dashboard({
                 ) : isLocalFallback ? (
                   <button
                     type="button"
-                    onClick={() => setShowServerConfig(prev => !prev)}
+                    onClick={() => onOpenSettings?.('cloud')}
                     className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 transition-colors"
-                    title="Sem conexão com o Firebase Firestore. Toque para testar."
+                    title="Sem conexão com o Firebase Firestore. Toque para configurar."
                   >
                     <CloudOff className="w-3 h-3 text-rose-600 dark:text-rose-400" />
                     <span>Firebase Desconectado</span>
@@ -267,54 +201,47 @@ export function Dashboard({
 
       {/* Warning Banner when Firebase cannot connect */}
       {isLocalFallback && (
-        <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-2xl p-4 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div className="w-9 h-9 bg-rose-600 text-white rounded-xl flex items-center justify-center shrink-0 mt-0.5">
-                <CloudOff className="w-4 h-4" />
-              </div>
-              <div className="text-xs space-y-1">
-                <h4 className="font-bold text-rose-900 dark:text-rose-200 text-sm">
-                  Sincronização com o Firebase está indisponível
-                </h4>
-                <p className="text-rose-800 dark:text-rose-300 leading-relaxed">
-                  Verifique a conexão com a internet para que os dados sincronizem entre os celulares na nuvem Firebase.
-                  {syncStatus?.lastError ? ` Detalhe: ${syncStatus.lastError}` : ''}
-                </p>
-              </div>
+        <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 bg-rose-600 text-white rounded-xl flex items-center justify-center shrink-0 mt-0.5">
+              <CloudOff className="w-4 h-4" />
             </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleTestAndSaveServer}
-                disabled={testingServer || isSyncing}
-                className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${testingServer || isSyncing ? 'animate-spin' : ''}`} />
-                <span>{testingServer ? 'Testando...' : 'Reconectar Firebase'}</span>
-              </button>
+            <div className="text-xs space-y-1">
+              <h4 className="font-bold text-rose-900 dark:text-rose-200 text-sm">
+                Sincronização com o Firebase está indisponível
+              </h4>
+              <p className="text-rose-800 dark:text-rose-300 leading-relaxed">
+                Verifique a conexão com a internet para sincronizar entre os celulares.
+              </p>
             </div>
           </div>
 
-          {(showServerConfig || serverTestMsg) && (
-            <div className="pt-2 border-t border-rose-200 dark:border-rose-800/70">
-              <p
-                className={`text-xs font-medium ${
-                  serverTestMsg?.ok
-                    ? 'text-emerald-700 dark:text-emerald-300'
-                    : 'text-rose-700 dark:text-rose-300'
-                }`}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleReconnect}
+              disabled={reconnecting || isSyncing}
+              className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${reconnecting || isSyncing ? 'animate-spin' : ''}`} />
+              <span>{reconnecting ? 'Tentando...' : 'Reconectar'}</span>
+            </button>
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={() => onOpenSettings('cloud')}
+                className="px-3 py-2 bg-white dark:bg-slate-800 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 rounded-xl text-xs font-semibold inline-flex items-center gap-1"
               >
-                {serverTestMsg?.text || 'Toque em Reconectar Firebase para testar a nuvem.'}
-              </p>
-            </div>
-          )}
+                <Settings className="w-3.5 h-3.5" />
+                <span>Configurar</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
       {/* APK Cloud Update Notification Banner for Members */}
-      {apkUpdate && (
+      {apkUpdate && apkUpdate.downloadUrl && (
         <div className="bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 bg-indigo-600 text-white rounded-xl flex items-center justify-center shrink-0">
@@ -322,182 +249,21 @@ export function Dashboard({
             </div>
             <div>
               <h4 className="text-sm font-bold text-indigo-950 dark:text-indigo-100">
-                Nova versão do APK disponível (v{apkUpdate.version})
+                Nova atualização do TeDevo disponível!
               </h4>
               <p className="text-xs text-indigo-700 dark:text-indigo-300 mt-0.5">
-                {apkUpdate.message}
+                {apkUpdate.message || 'Nova versão do aplicativo TeDevo disponível na nuvem! Toque para baixar e atualizar.'}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {onCheckApkUpdate && (
-              <button
-                type="button"
-                onClick={() => onCheckApkUpdate()}
-                className="px-3 py-2 bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 rounded-xl text-xs font-semibold hover:bg-indigo-100/60"
-              >
-                Buscar na Nuvem
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                triggerApkDownload(apkUpdate.downloadUrl || OFFICIAL_APK_DRIVE_URL);
-              }}
-              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm active:scale-95"
-            >
-              <CloudDownload className="w-3.5 h-3.5" />
-              <span>Baixar APK Direto</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Exclusive APK Broadcast Panel (11 95329-2570 only) */}
-      {isAdmin && onPublishApkUpdate && (
-        <div className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800/70 rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
-                <Megaphone className="w-4 h-4" />
-              </div>
-              <div>
-                <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                  Aviso Exclusivo de Atualização do APK
-                </h4>
-                <p className="text-[11px] text-slate-500">
-                  Autorizado para o número 11 95329-2570 notificar todos os membros na nuvem.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowApkBroadcast(prev => !prev)}
-              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shrink-0"
-            >
-              {showApkBroadcast ? 'Fechar' : 'Notificar Atualização'}
-            </button>
-          </div>
-
-          {showApkBroadcast && (
-            <form onSubmit={handlePublishApk} className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    Versão do APK
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Ex: 1.2.0"
-                    value={apkVersion}
-                    onChange={e => setApkVersion(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white"
-                  />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                      Link na Nuvem do APK (Google Drive)
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={checkingDriveFolder}
-                        onClick={async () => {
-                          setCheckingDriveFolder(true);
-                          setApkFeedback(null);
-                          try {
-                            const res = await resolveDriveFolderFile(apkDownloadUrl);
-                            if (res.found && res.directUrl) {
-                              setApkDownloadUrl(res.directUrl);
-                              setApkFeedback({
-                                ok: true,
-                                text: `Arquivo "${res.fileName || 'APK'}" detectado na pasta! Link direto de download aplicado automaticamente.`
-                              });
-                            } else {
-                              setApkFeedback({
-                                ok: false,
-                                text:
-                                  res.message ||
-                                  'Nenhum arquivo APK detectado na pasta ainda. Se você já subiu o arquivo, cole o link direto de compartilhamento dele aqui.'
-                              });
-                            }
-                          } finally {
-                            setCheckingDriveFolder(false);
-                          }
-                        }}
-                        className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
-                      >
-                        <RefreshCw className={`w-2.5 h-2.5 ${checkingDriveFolder ? 'animate-spin' : ''}`} />
-                        <span>{checkingDriveFolder ? 'Detectando...' : 'Detectar APK na Pasta'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setApkDownloadUrl(OFFICIAL_APK_DRIVE_URL)}
-                        className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
-                      >
-                        Usar Pasta do Drive
-                      </button>
-                    </div>
-                  </div>
-                  <input
-                    type="url"
-                    required
-                    placeholder={OFFICIAL_APK_DRIVE_URL}
-                    value={apkDownloadUrl}
-                    onChange={e => setApkDownloadUrl(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white"
-                  />
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    Ao salvar o link da pasta ou do arquivo, o aplicativo inicia o download direto do APK automaticamente para todos os membros.
-                  </p>
-                </div>
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Mensagem para todos os membros
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Ex: Nova atualização disponível com sincronização melhorada!"
-                  value={apkMessage}
-                  onChange={e => setApkMessage(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white"
-                />
-              </div>
-              {!sessionVerified && (
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    Confirme seu PIN para publicar
-                  </label>
-                  <input
-                    type="password"
-                    maxLength={8}
-                    placeholder="••••"
-                    value={apkPin}
-                    onChange={e => setApkPin(e.target.value)}
-                    className="w-40 px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white tracking-widest"
-                  />
-                </div>
-              )}
-              {apkFeedback && (
-                <p className={`text-xs font-medium ${apkFeedback.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
-                  {apkFeedback.text}
-                </p>
-              )}
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={publishingApk}
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold"
-                >
-                  {publishingApk ? 'Enviando...' : 'Publicar & Notificar Todos'}
-                </button>
-              </div>
-            </form>
-          )}
+          <button
+            type="button"
+            onClick={() => triggerApkDownload(apkUpdate.downloadUrl)}
+            className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-95 shrink-0"
+          >
+            <CloudDownload className="w-3.5 h-3.5" />
+            <span>Baixar APK Direto</span>
+          </button>
         </div>
       )}
 

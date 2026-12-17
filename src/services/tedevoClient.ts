@@ -418,8 +418,8 @@ export const tedevoClient = {
 
   async publishApkUpdate(
     payload: {
-      version: string;
-      message: string;
+      version?: string;
+      message?: string;
       downloadUrl: string;
       senderPhone: string;
     },
@@ -427,6 +427,51 @@ export const tedevoClient = {
   ): Promise<{ success: boolean; apkUpdate: ApkUpdateInfo; notifiedCount: number; pushDeliveredCount: number }> {
     try {
       const res = await firebaseDbService.publishApkUpdate(payload);
+      notifySyncStatus({ mode: 'cloud', lastError: null, lastSyncedAt: new Date().toISOString() });
+      return res;
+    } catch (err) {
+      wrapCloudError(err);
+    }
+  },
+
+  async uploadApkFile(
+    file: File,
+    options: {
+      senderPhone: string;
+      version?: string;
+      onProgress?: (progressPercent: number) => void;
+    }
+  ): Promise<{
+    downloadUrl: string;
+    fileName: string;
+    fileSize: number;
+    storagePath: string;
+    deletedOldFiles: number;
+    remainingCloudFiles: number;
+  }> {
+    try {
+      const res = await firebaseDbService.uploadApkFile(file, options);
+      notifySyncStatus({ mode: 'cloud', lastError: null, lastSyncedAt: new Date().toISOString() });
+      return res;
+    } catch (err) {
+      wrapCloudError(err);
+    }
+  },
+
+  async getApkCloudFiles(): Promise<{ count: number; files: string[] }> {
+    return firebaseDbService.getApkCloudFiles();
+  },
+
+  async deleteApkUpdate(
+    senderPhone: string
+  ): Promise<{
+    success: boolean;
+    deletedStorageFiles: number;
+    deletedNotifications: number;
+    remainingCloudFiles: number;
+  }> {
+    try {
+      const res = await firebaseDbService.deleteApkUpdate(senderPhone);
       notifySyncStatus({ mode: 'cloud', lastError: null, lastSyncedAt: new Date().toISOString() });
       return res;
     } catch (err) {

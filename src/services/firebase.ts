@@ -2,6 +2,8 @@ import { initializeApp, FirebaseOptions } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
+  enableNetwork,
   doc,
   getDoc,
   getDocs,
@@ -13,8 +15,17 @@ import {
   limit,
   onSnapshot,
   getDocFromServer,
+  Firestore,
   Unsubscribe
 } from 'firebase/firestore';
+import {
+  getStorage,
+  ref as storageRef,
+  uploadBytesResumable,
+  getDownloadURL,
+  deleteObject,
+  listAll
+} from 'firebase/storage';
 type AppFirebaseConfig = FirebaseOptions & { firestoreDatabaseId: string };
 
 const firebaseConfigModules = import.meta.glob('../../firebase-applet-config.json', { eager: true }) as Record<
@@ -68,7 +79,19 @@ export const firebaseRuntimeConfig = {
     firebaseConfig.firestoreDatabaseId || 'ai-studio-tedevo-7d8a47a2-4f24-4141-88f5-257ff7ffff58',
   apiKey: firebaseConfig.apiKey || ''
 };
-export const db = getFirestore(app, firebaseRuntimeConfig.databaseId);
+let dbInstance: Firestore;
+try {
+  dbInstance = initializeFirestore(
+    app,
+    { experimentalAutoDetectLongPolling: true },
+    firebaseRuntimeConfig.databaseId
+  );
+} catch {
+  dbInstance = getFirestore(app, firebaseRuntimeConfig.databaseId);
+}
+export const db = dbInstance;
+export const storage = getStorage(app);
+storage.maxUploadRetryTime = 15000;
 
 export enum OperationType {
   CREATE = 'create',
@@ -164,20 +187,28 @@ function isNearOrOverdue(dueDateStr?: string): boolean {
   return dueMs <= Date.now() + 3 * 86400000;
 }
 
+function isOfflineFirestoreError(error: unknown): boolean {
+  const code = (error as any)?.code || '';
+  const msg = String((error as any)?.message || error || '').toLowerCase();
+  return (
+    code === 'unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('failed to get document because the client is offline') ||
+    msg.includes('could not reach cloud firestore backend')
+  );
+}
+
 let connectionTested = false;
 export async function testConnection(): Promise<boolean> {
   if (connectionTested) return true;
   try {
+    await enableNetwork(db).catch(() => {});
     const testDoc = doc(db, 'users', 'connection_test_sentinel');
     await getDocFromServer(testDoc);
     connectionTested = true;
     return true;
   } catch (error: any) {
-    if (
-      error?.code === 'unavailable' ||
-      error?.message?.toLowerCase?.().includes('the client is offline') ||
-      error?.message?.toLowerCase?.().includes('failed to get document because the client is offline')
-    ) {
+    if (isOfflineFirestoreError(error)) {
       console.warn('Firebase client is offline or network is unreachable');
       return false;
     }
@@ -218,7 +249,7 @@ export const firebaseDbService = {
   },
 
   async getAllData(): Promise<FirestoreAppData> {
-    try {
+    const fetchOnce = async (): Promise<FirestoreAppData> => {
       const [
         usersSnap,
         debtsSnap,
@@ -237,7 +268,7 @@ export const firebaseDbService = {
         getDocs(query(collection(db, 'recurring'), limit(200))),
         getDocs(query(collection(db, 'profileUpdates'), limit(200))),
         getDocs(query(collection(db, 'phoneChangeRequests'), limit(100))),
-        getDoc(doc(db, 'apkUpdates', 'latest')),
+        getDocs(query(collection(db, 'apkUpdates'), limit(5))).catch(() => null),
         getDocs(query(collection(db, 'autoReminderConfigs'), limit(100)))
       ]);
 
@@ -268,7 +299,13 @@ export const firebaseDbService = {
       const autoReminderConfigs: AutoReminderConfig[] = [];
       reminderSnap.forEach(d => autoReminderConfigs.push(d.data() as AutoReminderConfig));
 
-      const apkUpdate = apkSnap.exists() ? (apkSnap.data() as ApkUpdateInfo) : undefined;
+      let apkUpdate: ApkUpdateInfo | undefined;
+      if (apkSnap && !apkSnap.empty) {
+        const latestDoc = apkSnap.docs.find(d => d.id === 'latest') || apkSnap.docs[0];
+        if (latestDoc) {
+          apkUpdate = latestDoc.data() as ApkUpdateInfo;
+        }
+      }
 
       return {
         users,
@@ -281,7 +318,26 @@ export const firebaseDbService = {
         apkUpdate,
         autoReminderConfigs
       };
+    };
+
+    try {
+      return await fetchOnce();
     } catch (err) {
+      if (isOfflineFirestoreError(err)) {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          try {
+            await enableNetwork(db).catch(() => {});
+            await new Promise(resolve => setTimeout(resolve, 350));
+            return await fetchOnce();
+          } catch (retryErr) {
+            if (isOfflineFirestoreError(retryErr)) {
+              throw retryErr;
+            }
+            handleFirestoreError(retryErr, OperationType.LIST, 'appData');
+          }
+        }
+        throw err;
+      }
       handleFirestoreError(err, OperationType.LIST, 'appData');
     }
   },
@@ -2306,8 +2362,8 @@ export const firebaseDbService = {
   },
 
   async publishApkUpdate(payload: {
-    version: string;
-    message: string;
+    version?: string;
+    message?: string;
     downloadUrl: string;
     senderPhone: string;
   }): Promise<{ success: boolean; apkUpdate: ApkUpdateInfo; notifiedCount: number; pushDeliveredCount: number }> {
@@ -2316,25 +2372,55 @@ export const firebaseDbService = {
       throw new Error('Somente o número autorizado (11 95329-2570) pode publicar atualizações do APK.');
     }
 
-    const version = (payload.version || '').trim();
-    const message = (payload.message || '').trim();
-    const downloadUrl = (payload.downloadUrl || '').trim() || OFFICIAL_APK_DRIVE_URL;
-    if (!version || !message || !/^https?:\/\//i.test(downloadUrl)) {
-      throw new Error('Informe versão, mensagem e o link completo (https://...) do APK na nuvem.');
+    const downloadUrl = (payload.downloadUrl || '').trim();
+    if (!/^https?:\/\//i.test(downloadUrl)) {
+      throw new Error('Link inválido para o arquivo APK na nuvem.');
     }
 
-    const nowIso = new Date().toISOString();
-    const apkUpdate: ApkUpdateInfo = {
-      id: safeId('apk'),
-      version: version.slice(0, 30),
-      message: message.slice(0, 1000),
-      downloadUrl: downloadUrl.slice(0, 500),
-      publishedBy: ADMIN_APK_UPDATE_PHONE,
-      publishedAt: nowIso
-    };
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const autoVersion =
+      (payload.version || '').trim().slice(0, 30) ||
+      `${now.getDate().toString().padStart(2, '0')}.${(now.getMonth() + 1).toString().padStart(2, '0')}`;
+    const autoMessage =
+      (payload.message || '').trim().slice(0, 1000) ||
+      'Nova versão do aplicativo TeDevo disponível na nuvem! Toque para baixar e atualizar.';
 
     try {
-      await setDoc(doc(db, 'apkUpdates', 'latest'), apkUpdate);
+      const latestRef = doc(db, 'apkUpdates', 'latest');
+      const existingSnap = await getDoc(latestRef);
+      const preservedId =
+        existingSnap.exists() && (existingSnap.data() as ApkUpdateInfo)?.id
+          ? (existingSnap.data() as ApkUpdateInfo).id
+          : 'latest';
+
+      const apkUpdate: ApkUpdateInfo = {
+        id: preservedId,
+        version: autoVersion,
+        message: autoMessage,
+        downloadUrl: downloadUrl.slice(0, 500),
+        publishedBy: ADMIN_APK_UPDATE_PHONE,
+        publishedAt: nowIso
+      };
+
+      await setDoc(latestRef, apkUpdate);
+
+      // Remove previous apk_update notifications so members only keep the latest update alert
+      try {
+        const prevNotifsSnap = await getDocs(query(collection(db, 'notifications'), limit(500)));
+        const staleDeletes: Promise<void>[] = [];
+        prevNotifsSnap.forEach(d => {
+          const item = d.data() as NotificationItem;
+          if (item.type === 'apk_update') {
+            staleDeletes.push(deleteDoc(doc(db, 'notifications', d.id)));
+          }
+        });
+        if (staleDeletes.length > 0) {
+          await Promise.all(staleDeletes);
+        }
+      } catch {
+        // Ignore cleanup errors
+      }
 
       const usersSnap = await getDocs(query(collection(db, 'users'), limit(500)));
       const uniqueRecipients = new Set<string>();
@@ -2353,8 +2439,8 @@ export const firebaseDbService = {
             recipientPhone,
             senderPhone: ADMIN_APK_UPDATE_PHONE,
             type: 'apk_update',
-            title: `🚀 Nova Atualização do TeDevo (v${version})`,
-            message: `${message} Toque para baixar a nova versão na nuvem.`,
+            title: '🚀 Nova Atualização do TeDevo disponível!',
+            message: autoMessage,
             relatedId: apkUpdate.id,
             actionUrl: downloadUrl,
             read: false,
@@ -2372,6 +2458,314 @@ export const firebaseDbService = {
       };
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'apkUpdates/latest');
+    }
+  },
+
+  async uploadApkFile(
+    file: File,
+    options: {
+      senderPhone: string;
+      version?: string;
+      onProgress?: (progressPercent: number) => void;
+    }
+  ): Promise<{
+    downloadUrl: string;
+    fileName: string;
+    fileSize: number;
+    storagePath: string;
+    deletedOldFiles: number;
+    remainingCloudFiles: number;
+  }> {
+    const cleanAdmin = normalizePhone(options.senderPhone);
+    if (!isApkUpdateAdmin(cleanAdmin)) {
+      throw new Error('Somente o número autorizado (11 95329-2570) pode enviar arquivos APK para a nuvem.');
+    }
+    if (!file) {
+      throw new Error('Selecione um arquivo .apk válido.');
+    }
+    const lowerName = (file.name || '').toLowerCase();
+    if (!lowerName.endsWith('.apk')) {
+      throw new Error('O arquivo selecionado precisa ter a extensão .apk.');
+    }
+    if (file.size <= 0 || file.size > 200 * 1024 * 1024) {
+      throw new Error('Tamanho de APK inválido (máximo permitido: 200 MB).');
+    }
+
+    const extractStoragePath = (url?: string): string | null => {
+      if (!url) return null;
+      try {
+        const match = url.match(/\/o\/([^?]+)/);
+        if (match && match[1]) return decodeURIComponent(match[1]);
+      } catch {
+        // Ignore parse failure
+      }
+      return null;
+    };
+
+    const deleteStorageObjectSafe = async (pathOrUrl: string): Promise<boolean> => {
+      try {
+        await deleteObject(storageRef(storage, pathOrUrl));
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    // Capture previous cloud URL before uploading so it can be deleted even if listAll fails
+    let previousDownloadUrl: string | undefined;
+    try {
+      const latestSnap = await getDoc(doc(db, 'apkUpdates', 'latest'));
+      if (latestSnap.exists()) {
+        previousDownloadUrl = (latestSnap.data() as ApkUpdateInfo)?.downloadUrl;
+      }
+    } catch {
+      // Ignore
+    }
+
+    const storagePath = `apk/tedevo-${Date.now()}.apk`;
+    const fileRef = storageRef(storage, storagePath);
+
+    return new Promise((resolve, reject) => {
+      const task = uploadBytesResumable(fileRef, file, {
+        contentType: 'application/vnd.android.package-archive',
+        customMetadata: {
+          uploadedBy: cleanAdmin,
+          originalName: (file.name || 'app-release.apk').slice(0, 120)
+        }
+      });
+
+      task.on(
+        'state_changed',
+        snapshot => {
+          if (snapshot.totalBytes > 0 && options.onProgress) {
+            const pct = Math.min(100, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
+            options.onProgress(pct);
+          }
+        },
+        err => {
+          const code = (err as any)?.code || '';
+          const msg = String((err as any)?.message || '').toLowerCase();
+          if (code === 'storage/unauthorized' || msg.includes('403') || msg.includes('permission')) {
+            reject(
+              new Error(
+                'Sem permissão no Firebase Storage. No Console do Firebase (Storage > Rules), libere leitura e escrita na pasta /apk/.'
+              )
+            );
+            return;
+          }
+          if (
+            code === 'storage/bucket-not-found' ||
+            code === 'storage/object-not-found' ||
+            msg.includes('404') ||
+            msg.includes('not found')
+          ) {
+            reject(
+              new Error(
+                'O Firebase Storage ainda não foi ativado neste projeto Firebase. Acesse Console do Firebase > Build > Storage > Começar e depois tente subir o APK novamente.'
+              )
+            );
+            return;
+          }
+          if (code === 'storage/retry-limit-exceeded') {
+            reject(
+              new Error(
+                'Não foi possível enviar para o Firebase Storage (verifique sua internet ou se o Storage está ativado no Console do Firebase).'
+              )
+            );
+            return;
+          }
+          reject(new Error((err as any)?.message || 'Erro ao enviar arquivo APK para o Firebase Storage.'));
+        },
+        async () => {
+          try {
+            const downloadUrl = await getDownloadURL(task.snapshot.ref);
+            let deletedOldFiles = 0;
+            const deletedPaths = new Set<string>();
+
+            // 1. Delete previous apkUpdates/latest file explicitly
+            if (previousDownloadUrl) {
+              const prevPath = extractStoragePath(previousDownloadUrl);
+              if (prevPath && prevPath !== storagePath) {
+                if (await deleteStorageObjectSafe(prevPath)) {
+                  deletedPaths.add(prevPath);
+                  deletedOldFiles++;
+                }
+              } else if (!prevPath && previousDownloadUrl !== downloadUrl) {
+                if (await deleteStorageObjectSafe(previousDownloadUrl)) {
+                  deletedOldFiles++;
+                }
+              }
+            }
+
+            // 2. Clean all other files in apk/ so strictly 1 file stays in Firebase Storage
+            const normStoragePath = storagePath.replace(/^\/+/, '');
+            let remainingCloudFiles = 1;
+            try {
+              const folderRef = storageRef(storage, 'apk');
+              const listing = await listAll(folderRef);
+              await Promise.all(
+                listing.items.map(async itemRef => {
+                  const normItem = itemRef.fullPath.replace(/^\/+/, '');
+                  if (normItem !== normStoragePath && !deletedPaths.has(normItem)) {
+                    if (await deleteStorageObjectSafe(itemRef.fullPath)) {
+                      deletedPaths.add(normItem);
+                      deletedOldFiles++;
+                    }
+                  }
+                })
+              );
+
+              let verifyListing = await listAll(folderRef);
+              if (verifyListing.items.length > 1) {
+                await Promise.all(
+                  verifyListing.items.map(async itemRef => {
+                    const normItem = itemRef.fullPath.replace(/^\/+/, '');
+                    if (normItem !== normStoragePath) {
+                      if (await deleteStorageObjectSafe(itemRef.fullPath)) {
+                        deletedPaths.add(normItem);
+                        deletedOldFiles++;
+                      }
+                    }
+                  })
+                );
+                verifyListing = await listAll(folderRef);
+              }
+              remainingCloudFiles = verifyListing.items.length;
+            } catch {
+              // Storage list may be restricted; previous file path deletion still ran above
+            }
+
+            resolve({
+              downloadUrl,
+              fileName: file.name || 'app-release.apk',
+              fileSize: file.size,
+              storagePath,
+              deletedOldFiles,
+              remainingCloudFiles
+            });
+          } catch (urlErr: any) {
+            reject(new Error(urlErr?.message || 'APK enviado, mas não foi possível obter o link de download.'));
+          }
+        }
+      );
+    });
+  },
+
+  async getApkCloudFiles(): Promise<{ count: number; files: string[] }> {
+    try {
+      const folderRef = storageRef(storage, 'apk');
+      const listing = await listAll(folderRef);
+      return {
+        count: listing.items.length,
+        files: listing.items.map(item => item.name)
+      };
+    } catch {
+      return { count: -1, files: [] };
+    }
+  },
+
+  async deleteApkUpdate(
+    senderPhone: string
+  ): Promise<{
+    success: boolean;
+    deletedStorageFiles: number;
+    deletedNotifications: number;
+    remainingCloudFiles: number;
+  }> {
+    const cleanAdmin = normalizePhone(senderPhone);
+    if (!isApkUpdateAdmin(cleanAdmin)) {
+      throw new Error('Somente o número autorizado (11 95329-2570) pode excluir o APK da nuvem.');
+    }
+
+    let deletedStorageFiles = 0;
+    let deletedNotifications = 0;
+    let remainingCloudFiles = 0;
+    let latestId: string | null = null;
+    const deletedPaths = new Set<string>();
+
+    const extractStoragePath = (url?: string): string | null => {
+      if (!url) return null;
+      try {
+        const match = url.match(/\/o\/([^?]+)/);
+        if (match && match[1]) return decodeURIComponent(match[1]);
+      } catch {
+        // Ignore parse failure
+      }
+      return null;
+    };
+
+    try {
+      const latestRef = doc(db, 'apkUpdates', 'latest');
+      const snap = await getDoc(latestRef);
+      if (snap.exists()) {
+        const data = snap.data() as ApkUpdateInfo;
+        latestId = data.id || null;
+
+        if (data.downloadUrl && data.downloadUrl.includes('firebasestorage.googleapis.com')) {
+          const parsedPath = extractStoragePath(data.downloadUrl);
+          if (parsedPath) {
+            try {
+              await deleteObject(storageRef(storage, parsedPath));
+              deletedPaths.add(parsedPath);
+              deletedStorageFiles++;
+            } catch {
+              // File may already be deleted
+            }
+          } else {
+            try {
+              await deleteObject(storageRef(storage, data.downloadUrl));
+              deletedStorageFiles++;
+            } catch {
+              // Ignore
+            }
+          }
+        }
+
+        await deleteDoc(latestRef);
+      }
+
+      // Clean up any remaining APK files in the Firebase Storage apk/ folder
+      try {
+        const folderRef = storageRef(storage, 'apk');
+        const listing = await listAll(folderRef);
+        await Promise.all(
+          listing.items.map(async itemRef => {
+            if (!deletedPaths.has(itemRef.fullPath)) {
+              try {
+                await deleteObject(itemRef);
+                deletedPaths.add(itemRef.fullPath);
+                deletedStorageFiles++;
+              } catch {
+                // Ignore
+              }
+            }
+          })
+        );
+        const verifyListing = await listAll(folderRef);
+        remainingCloudFiles = verifyListing.items.length;
+      } catch {
+        // Storage may not be activated or folder empty
+      }
+
+      // Remove apk_update notifications from cloud so members don't see stale links
+      try {
+        const notifsSnap = await getDocs(query(collection(db, 'notifications'), limit(500)));
+        const deletePromises: Promise<void>[] = [];
+        notifsSnap.forEach(d => {
+          const item = d.data() as NotificationItem;
+          if (item.type === 'apk_update' || (latestId && item.relatedId === latestId)) {
+            deletePromises.push(deleteDoc(doc(db, 'notifications', d.id)));
+            deletedNotifications++;
+          }
+        });
+        await Promise.all(deletePromises);
+      } catch {
+        // Ignore notification cleanup errors
+      }
+
+      return { success: true, deletedStorageFiles, deletedNotifications, remainingCloudFiles };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'apkUpdates/latest');
     }
   }
 };

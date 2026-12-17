@@ -54,7 +54,10 @@ export function extractGoogleDriveFolderId(url?: string | null): string | null {
  * NEVER returns relative paths (like /api/...) to prevent Capacitor WebView navigation/crashes!
  */
 export function toDirectApkDownloadUrl(url?: string | null): string {
-  const target = (url || '').trim() || OFFICIAL_APK_DRIVE_URL;
+  const target = (url || '').trim();
+  if (!target) {
+    return `https://drive.google.com/uc?export=download&confirm=t&id=${OFFICIAL_APK_FILE_ID}`;
+  }
 
   // 1. If it's already a direct Google Drive export download link:
   if (target.includes('/uc?') && target.includes('export=download')) {
@@ -67,8 +70,14 @@ export function toDirectApkDownloadUrl(url?: string | null): string {
     return `https://drive.google.com/uc?export=download&confirm=t&id=${fileId}`;
   }
 
-  // 3. Fallback to the official APK file ID if folder URL or empty
-  return `https://drive.google.com/uc?export=download&confirm=t&id=${OFFICIAL_APK_FILE_ID}`;
+  // 3. If it's a Google Drive folder link, fallback to the official APK file ID inside it:
+  const folderId = extractGoogleDriveFolderId(target);
+  if (folderId || target.includes('drive.google.com')) {
+    return `https://drive.google.com/uc?export=download&confirm=t&id=${OFFICIAL_APK_FILE_ID}`;
+  }
+
+  // 4. Direct Firebase Storage or external HTTPS URL — return unchanged!
+  return target;
 }
 
 /**
@@ -77,16 +86,22 @@ export function toDirectApkDownloadUrl(url?: string | null): string {
  */
 export async function triggerApkDownload(url?: string | null): Promise<void> {
   const target = (url || '').trim() || OFFICIAL_APK_DRIVE_URL;
+  const directUrl = toDirectApkDownloadUrl(target);
+  const isDrive =
+    directUrl.includes('drive.google.com') || directUrl.includes('drive.usercontent.google.com');
+
   if (IS_NATIVE_APK && TeDevoPluginExt) {
     try {
-      await TeDevoPluginExt.downloadApkDirect({ url: target, fileId: OFFICIAL_APK_FILE_ID });
+      await TeDevoPluginExt.downloadApkDirect({
+        url: directUrl,
+        fileId: isDrive ? OFFICIAL_APK_FILE_ID : ''
+      });
       return;
     } catch {
       // Fallback
     }
   }
 
-  const directUrl = toDirectApkDownloadUrl(target);
   await openExternalSystemUrl(directUrl);
 }
 

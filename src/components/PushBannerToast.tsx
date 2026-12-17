@@ -1,6 +1,6 @@
 import { NotificationItem } from '../types';
 import { X, ArrowRight, CloudDownload } from 'lucide-react';
-import { toDirectApkDownloadUrl, triggerApkDownload } from '../utils/apk';
+import { triggerApkDownload } from '../utils/apk';
 
 const APP_LOGO = '/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png';
 
@@ -23,7 +23,7 @@ export function PushBannerToast({
       className="fixed top-[calc(env(safe-area-inset-top,0px)+3.75rem)] left-1/2 -translate-x-1/2 z-50 w-[calc(100%-1.5rem)] max-w-md space-y-2 pointer-events-none"
     >
       {banners.slice(0, 3).map(notif => {
-        const isApk = notif.type === 'apk_update';
+        const isApk = notif.type === 'apk_update' && Boolean(notif.actionUrl);
 
         return (
           <div

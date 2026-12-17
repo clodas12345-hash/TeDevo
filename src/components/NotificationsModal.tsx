@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { User, NotificationItem, ProfileUpdateRequest, PhoneChangeRequest, ApkUpdateInfo, OFFICIAL_APK_DRIVE_URL } from '../types';
-import { toDirectApkDownloadUrl, triggerApkDownload } from '../utils/apk';
+import { User, NotificationItem, ProfileUpdateRequest, PhoneChangeRequest, ApkUpdateInfo } from '../types';
+import { triggerApkDownload } from '../utils/apk';
 import { UserAvatar } from './UserAvatar';
 import { phonesMatch } from '../utils/phone';
-import { X, CheckCircle2, ArrowRight, Check, UserCheck, Phone, CloudDownload, RefreshCw, Trash2 } from 'lucide-react';
+import { X, CheckCircle2, ArrowRight, Check, UserCheck, Phone, CloudDownload, Trash2 } from 'lucide-react';
 
 const APP_LOGO = '/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png';
 
@@ -15,7 +15,6 @@ interface NotificationsModalProps {
   phoneChangeRequests?: PhoneChangeRequest[];
   sessionVerified?: boolean;
   apkUpdate?: ApkUpdateInfo | null;
-  onCheckApkUpdate?: () => Promise<ApkUpdateInfo | null>;
   onClose: () => void;
   onMarkRead: (id: string) => void;
   onDeleteNotification?: (id: string) => Promise<void> | void;
@@ -41,7 +40,6 @@ export function NotificationsModal({
   phoneChangeRequests = [],
   sessionVerified = false,
   apkUpdate,
-  onCheckApkUpdate,
   onClose,
   onMarkRead,
   onDeleteNotification,
@@ -59,7 +57,6 @@ export function NotificationsModal({
   const [reauthAction, setReauthAction] = useState<'accept' | 'reject'>('accept');
   const [reauthPin, setReauthPin] = useState('');
   const [actionError, setActionError] = useState('');
-  const [checkingCloudApk, setCheckingCloudApk] = useState(false);
 
   const handleDeleteOne = async (id: string) => {
     if (!onDeleteNotification) return;
@@ -308,31 +305,13 @@ export function NotificationsModal({
                   </div>
                 </div>
 
-                {n.type === 'apk_update' && (
+                {n.type === 'apk_update' && (n.actionUrl || apkUpdate?.downloadUrl) && (
                   <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700/60 flex flex-wrap items-center justify-end gap-2">
-                    {onCheckApkUpdate && (
-                      <button
-                        type="button"
-                        disabled={checkingCloudApk}
-                        onClick={async () => {
-                          setCheckingCloudApk(true);
-                          try {
-                            await onCheckApkUpdate();
-                          } finally {
-                            setCheckingCloudApk(false);
-                          }
-                        }}
-                        className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 rounded-xl text-xs font-semibold flex items-center gap-1"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${checkingCloudApk ? 'animate-spin' : ''}`} />
-                        <span>Verificar Nuvem</span>
-                      </button>
-                    )}
                     <button
                       type="button"
                       onClick={() => {
                         onMarkRead(n.id);
-                        triggerApkDownload(n.actionUrl || apkUpdate?.downloadUrl || OFFICIAL_APK_DRIVE_URL);
+                        triggerApkDownload(n.actionUrl || apkUpdate?.downloadUrl);
                       }}
                       className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95"
                     >

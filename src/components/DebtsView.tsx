@@ -1,9 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { User, Debt, AutoReminderConfig } from '../types';
 import { phonesMatch, normalizePhone } from '../utils/phone';
 import { getLocalTodayIso, diffDaysIso, formatDateBr } from '../utils/date';
 import { formatBrl } from '../utils/currency';
-import { getPushPermissionStatus } from '../services/nativeNotifications';
 import {
   Plus,
   CheckCircle,
@@ -13,11 +12,8 @@ import {
   Search,
   BellRing,
   Send,
-  Settings2,
-  Check,
-  Smartphone,
-  ChevronDown,
-  ChevronUp
+  Settings,
+  Check
 } from 'lucide-react';
 
 interface ReminderResult {
@@ -33,15 +29,8 @@ interface DebtsViewProps {
   onOpenAddDebt: () => void;
   onOpenPaymentForDebt: (debt: Debt) => void;
   onConfirmDebt: (debtId: string, status: 'confirmed' | 'rejected') => void;
-  onSaveAutoReminder: (config: {
-    enabled: boolean;
-    frequencyHours: number;
-    includeUnconfirmed: boolean;
-    onlyNearOrOverdue: boolean;
-    runImmediately?: boolean;
-  }) => Promise<ReminderResult>;
   onSendReminders: (debtId?: string) => Promise<ReminderResult>;
-  onRequestPushPermission: () => Promise<NotificationPermission | 'unsupported'>;
+  onOpenReminderSettings?: () => void;
 }
 
 export function DebtsView({
@@ -52,25 +41,15 @@ export function DebtsView({
   onOpenAddDebt,
   onOpenPaymentForDebt,
   onConfirmDebt,
-  onSaveAutoReminder,
   onSendReminders,
-  onRequestPushPermission
+  onOpenReminderSettings
 }: DebtsViewProps) {
   const [filterStatus, setFilterStatus] = useState<'all' | 'overdue' | 'pending' | 'confirmed' | 'settled'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const todayIso = getLocalTodayIso();
 
-  // Push reminder state
-  const [showAutoConfig, setShowAutoConfig] = useState<boolean>(Boolean(autoReminderConfig?.enabled));
-  const [autoEnabled, setAutoEnabled] = useState<boolean>(Boolean(autoReminderConfig?.enabled));
-  const [frequencyHours, setFrequencyHours] = useState<number>(autoReminderConfig?.frequencyHours || 24);
-  const [includeUnconfirmed, setIncludeUnconfirmed] = useState<boolean>(
-    autoReminderConfig?.includeUnconfirmed ?? true
-  );
-  const [onlyNearOrOverdue, setOnlyNearOrOverdue] = useState<boolean>(
-    Boolean(autoReminderConfig?.onlyNearOrOverdue)
-  );
-  const [savingAuto, setSavingAuto] = useState(false);
+  // Push reminder quick send state
+  const autoEnabled = Boolean(autoReminderConfig?.enabled);
   const [sendingBatch, setSendingBatch] = useState(false);
   const [sendingDebtId, setSendingDebtId] = useState<string | null>(null);
   const [sentDebtIds, setSentDebtIds] = useState<Record<string, boolean>>({});
@@ -78,27 +57,6 @@ export function DebtsView({
     type: 'success' | 'info' | 'error';
     text: string;
   } | null>(null);
-  const [pushPerm, setPushPerm] = useState<string>(
-    typeof Notification !== 'undefined' ? Notification.permission : 'default'
-  );
-
-  useEffect(() => {
-    getPushPermissionStatus().then(setPushPerm).catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    if (autoReminderConfig) {
-      setAutoEnabled(Boolean(autoReminderConfig.enabled));
-      setFrequencyHours(autoReminderConfig.frequencyHours || 24);
-      setIncludeUnconfirmed(autoReminderConfig.includeUnconfirmed ?? true);
-      setOnlyNearOrOverdue(Boolean(autoReminderConfig.onlyNearOrOverdue));
-    }
-  }, [
-    autoReminderConfig?.enabled,
-    autoReminderConfig?.frequencyHours,
-    autoReminderConfig?.includeUnconfirmed,
-    autoReminderConfig?.onlyNearOrOverdue
-  ]);
 
   const getUserName = (phone: string) => {
     const u = users.find(user => phonesMatch(user.phone, phone));
@@ -118,27 +76,6 @@ export function DebtsView({
     receivablePendingDebts.map(d => normalizePhone(d.debtorPhone) || d.debtorPhone)
   ).size;
   const totalReceivablePending = receivablePendingDebts.reduce((acc, d) => acc + d.amount, 0);
-
-  const handleEnablePushHere = async () => {
-    const perm = await onRequestPushPermission();
-    setPushPerm(perm);
-    if (perm === 'granted') {
-      setReminderFeedback({
-        type: 'success',
-        text: 'Notificações push ativadas neste dispositivo!'
-      });
-    } else if (perm === 'denied') {
-      setReminderFeedback({
-        type: 'error',
-        text: 'Permissão bloqueada no navegador. Libere as notificações nas configurações do site.'
-      });
-    } else if (perm === 'unsupported') {
-      setReminderFeedback({
-        type: 'info',
-        text: 'Push nativo indisponível neste navegador, mas os lembretes serão entregues no app.'
-      });
-    }
-  };
 
   const handleSendAllNow = async () => {
     setSendingBatch(true);
@@ -198,43 +135,6 @@ export function DebtsView({
       });
     } finally {
       setSendingDebtId(null);
-    }
-  };
-
-  const handleSaveConfig = async (nextEnabled?: boolean) => {
-    const enabledValue = typeof nextEnabled === 'boolean' ? nextEnabled : autoEnabled;
-    setAutoEnabled(enabledValue);
-    setSavingAuto(true);
-    setReminderFeedback(null);
-    try {
-      const res = await onSaveAutoReminder({
-        enabled: enabledValue,
-        frequencyHours,
-        includeUnconfirmed,
-        onlyNearOrOverdue,
-        runImmediately: enabledValue
-      });
-      if (enabledValue) {
-        setReminderFeedback({
-          type: 'success',
-          text:
-            res.sentCount > 0
-              ? `Envio automático ativado! ${res.sentCount} lembrete(s) inicial(is) enviado(s).`
-              : 'Envio automático ativado! O sistema cobrará automaticamente no intervalo definido.'
-        });
-      } else {
-        setReminderFeedback({
-          type: 'info',
-          text: 'Envio automático pausado. Você ainda pode enviar cobranças manuais.'
-        });
-      }
-    } catch (err: any) {
-      setReminderFeedback({
-        type: 'error',
-        text: err?.message || 'Falha ao salvar configuração automática.'
-      });
-    } finally {
-      setSavingAuto(false);
     }
   };
 
@@ -348,30 +248,16 @@ export function DebtsView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto justify-start lg:justify-end">
-            {pushPerm !== 'granted' && pushPerm !== 'unsupported' && (
+            {onOpenReminderSettings && (
               <button
                 type="button"
-                onClick={handleEnablePushHere}
-                className="min-h-[38px] px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                onClick={onOpenReminderSettings}
+                className="min-h-[38px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
               >
-                <Smartphone className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Ativar Push Aqui</span>
+                <Settings className="w-3.5 h-3.5 text-slate-500" />
+                <span>Configurar</span>
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => setShowAutoConfig(prev => !prev)}
-              className="min-h-[38px] px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
-            >
-              <Settings2 className="w-3.5 h-3.5 text-slate-500" />
-              <span>Automático</span>
-              {showAutoConfig ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
-            </button>
 
             <button
               type="button"
@@ -384,89 +270,6 @@ export function DebtsView({
             </button>
           </div>
         </div>
-
-        {/* Collapsible Auto-Reminder Settings */}
-        {showAutoConfig && (
-          <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
-              <div className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                <div>
-                  <div className="text-xs font-bold text-slate-900 dark:text-white">
-                    Notificação Automática
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    Lembrar devedores periodicamente
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={autoEnabled}
-                  disabled={savingAuto}
-                  onClick={() => handleSaveConfig(!autoEnabled)}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
-                    autoEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
-                      autoEnabled ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                  Frequência do Lembrete
-                </label>
-                <select
-                  value={frequencyHours}
-                  onChange={e => setFrequencyHours(Number(e.target.value))}
-                  className="w-full px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                >
-                  <option value={24}>A cada 24 horas (Diário)</option>
-                  <option value={72}>A cada 3 dias</option>
-                  <option value={168}>A cada 7 dias (Semanal)</option>
-                </select>
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  disabled={savingAuto}
-                  onClick={() => handleSaveConfig(autoEnabled)}
-                  className="w-full md:w-auto min-h-[40px] px-4 py-2 bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{savingAuto ? 'Salvando...' : 'Salvar Regra Automática'}</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-slate-300">
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={onlyNearOrOverdue}
-                  onChange={e => setOnlyNearOrOverdue(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>Apenas dívidas vencidas ou a vencer em até 3 dias</span>
-              </label>
-
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeUnconfirmed}
-                  onChange={e => setIncludeUnconfirmed(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>Incluir dívidas aguardando confirmação</span>
-              </label>
-            </div>
-          </div>
-        )}
 
         {reminderFeedback && (
           <div
