@@ -260,53 +260,40 @@ export function SettingsModal({
     onClose();
   };
 
-  const handleApkFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleApkFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !onUploadApkFile || !onPublishApkUpdate) return;
+    if (!file || !onUploadApkFile) return;
 
     setUploadingApk(true);
     setUploadStage('uploading');
     setUploadProgress(0);
     setUploadedFileName(file.name);
-    setApkFeedback(null);
+    setApkFeedback({
+      ok: true,
+      text: `Upload de "${file.name}" iniciado em segundo plano. Você pode continuar usando o app!`
+    });
 
-    try {
-      const res = await onUploadApkFile(file, undefined, pct => {
-        setUploadProgress(pct);
+    onUploadApkFile(file, undefined, pct => {
+      setUploadProgress(pct);
+    })
+      .then(() => {
+        setApkFeedback({
+          ok: true,
+          text: `APK "${file.name}" enviado e publicado com sucesso em segundo plano!`
+        });
+      })
+      .catch((err: any) => {
+        setApkFeedback({
+          ok: false,
+          text: err?.message || 'Falha no upload em segundo plano.'
+        });
+      })
+      .finally(() => {
+        setUploadingApk(false);
+        setUploadStage(null);
+        refreshCloudApkFiles().catch(() => {});
       });
-
-      setUploadStage('notifying');
-      const pubRes = await onPublishApkUpdate({
-        downloadUrl: res.downloadUrl,
-        message: AUTO_APK_UPDATE_MESSAGE
-      });
-
-      const mb = (res.fileSize / (1024 * 1024)).toFixed(1);
-      const cleanupSummary =
-        res.deletedOldFiles > 0
-          ? `${res.deletedOldFiles} arquivo(s) antigo(s) removido(s) da nuvem.`
-          : 'Arquivo anterior verificado.';
-      const remainingSummary =
-        res.remainingCloudFiles === 1
-          ? 'Conferido na nuvem: apenas 1 arquivo ativo.'
-          : `Atenção: ${res.remainingCloudFiles} arquivos encontrados na nuvem.`;
-
-      await refreshCloudApkFiles();
-
-      setApkFeedback({
-        ok: res.remainingCloudFiles <= 1,
-        text: `APK "${res.fileName}" (${mb} MB) enviado! ${cleanupSummary} ${remainingSummary} Notificação automática enviada para ${pubRes.notifiedCount} membro(s).`
-      });
-    } catch (err: any) {
-      setApkFeedback({
-        ok: false,
-        text: err?.message || 'Falha ao enviar o arquivo APK para o Firebase.'
-      });
-    } finally {
-      setUploadingApk(false);
-      setUploadStage(null);
-    }
   };
 
   const handleConfirmDeleteApk = async () => {

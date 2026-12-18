@@ -82,7 +82,7 @@ export const firebaseRuntimeConfig = {
 };
 
 const APK_CHUNK_SENDER = '0000000000';
-const APK_RAW_CHUNK_BYTES = 240 * 1024; // 245,760 bytes -> ~327 KB base64 (< 350,000 limit)
+const APK_RAW_CHUNK_BYTES = 320 * 1024; // 320 KB per chunk (~430 KB base64, well within Firestore 1MB doc limit)
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
   const step = 0x8000;
@@ -2956,8 +2956,8 @@ export const firebaseDbService = {
     const arrayBuffer = await file.arrayBuffer();
     const fullBytes = new Uint8Array(arrayBuffer);
 
-    // Upload new chunks in parallel batches of 4
-    const BATCH_SIZE = 4;
+    // Upload new chunks in parallel batches of 12 for maximum speed
+    const BATCH_SIZE = 12;
     let uploadedChunks = 0;
 
     for (let start = 0; start < totalChunks; start += BATCH_SIZE) {

@@ -143,6 +143,10 @@ export default function App() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('cloud');
+  const [backgroundUploadingApk, setBackgroundUploadingApk] = useState(false);
+  const [backgroundUploadProgress, setBackgroundUploadProgress] = useState(0);
+  const [backgroundUploadFileName, setBackgroundUploadFileName] = useState<string | null>(null);
+  const [backgroundUploadFeedback, setBackgroundUploadFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [showAboutApp, setShowAboutApp] = useState(false);
   const [selectedTopic, setSelectedTopic] = useState<KpiTopic | null>(null);
 
@@ -907,11 +911,53 @@ export default function App() {
     onProgress?: (pct: number) => void
   ) => {
     if (!currentUser) throw new Error('Usuário não conectado.');
-    return tedevoClient.uploadApkFile(file, {
-      senderPhone: currentUser.phone,
-      version,
-      onProgress
-    });
+    setBackgroundUploadingApk(true);
+    setBackgroundUploadProgress(0);
+    setBackgroundUploadFileName(file.name);
+    setBackgroundUploadFeedback(null);
+
+    // Run upload in background (non-blocking)
+    (async () => {
+      try {
+        const res = await tedevoClient.uploadApkFile(file, {
+          senderPhone: currentUser.phone,
+          version,
+          onProgress: pct => {
+            setBackgroundUploadProgress(pct);
+            onProgress?.(pct);
+          }
+        });
+
+        const pubRes = await tedevoClient.publishApkUpdate({
+          downloadUrl: res.downloadUrl,
+          message: 'Nova versão do aplicativo TeDevo disponível na nuvem! Toque para baixar e atualizar.',
+          senderPhone: currentUser.phone
+        });
+
+        setApkUpdate(pubRes.apkUpdate);
+        await fetchData();
+        setBackgroundUploadFeedback({
+          ok: true,
+          text: `APK "${res.fileName}" enviado e publicado em segundo plano com sucesso!`
+        });
+      } catch (err: any) {
+        setBackgroundUploadFeedback({
+          ok: false,
+          text: err?.message || 'Falha no upload em segundo plano.'
+        });
+      } finally {
+        setBackgroundUploadingApk(false);
+      }
+    })();
+
+    return {
+      downloadUrl: '',
+      fileName: file.name,
+      fileSize: file.size,
+      storagePath: '',
+      deletedOldFiles: 0,
+      remainingCloudFiles: 1
+    };
   };
 
   const handleDeleteApkUpdate = async () => {
