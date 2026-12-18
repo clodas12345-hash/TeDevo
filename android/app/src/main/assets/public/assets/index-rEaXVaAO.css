@@ -541,6 +541,10 @@
     top: calc(var(--spacing) * 4);
   }
 
+  .top-\[calc\(4\.5rem\+env\(safe-area-inset-top\,0px\)\)\] {
+    top: calc(4.5rem + env(safe-area-inset-top, 0px));
+  }
+
   .top-\[calc\(env\(safe-area-inset-top\,0px\)\+3\.75rem\)\] {
     top: calc(env(safe-area-inset-top, 0px) + 3.75rem);
   }
@@ -557,16 +561,16 @@
     right: 0;
   }
 
+  .right-3 {
+    right: calc(var(--spacing) * 3);
+  }
+
   .right-4 {
     right: calc(var(--spacing) * 4);
   }
 
   .bottom-0 {
     bottom: 0;
-  }
-
-  .bottom-4 {
-    bottom: calc(var(--spacing) * 4);
   }
 
   .left-0 {
@@ -577,8 +581,8 @@
     left: 50%;
   }
 
-  .left-4 {
-    left: calc(var(--spacing) * 4);
+  .left-3 {
+    left: calc(var(--spacing) * 3);
   }
 
   .z-30 {
@@ -595,6 +599,10 @@
 
   .z-\[60\] {
     z-index: 60;
+  }
+
+  .z-\[70\] {
+    z-index: 70;
   }
 
   .-mx-2 {
@@ -818,6 +826,10 @@
 
   .max-h-\[92dvh\] {
     max-height: 92dvh;
+  }
+
+  .min-h-\[34px\] {
+    min-height: 34px;
   }
 
   .min-h-\[36px\] {
@@ -1295,6 +1307,11 @@
     border-left-width: 1px;
   }
 
+  .border-l-2 {
+    border-left-style: var(--tw-border-style);
+    border-left-width: 2px;
+  }
+
   .border-amber-200 {
     border-color: var(--color-amber-200);
   }
@@ -1387,6 +1404,10 @@
 
   .border-indigo-300 {
     border-color: var(--color-indigo-300);
+  }
+
+  .border-red-100 {
+    border-color: var(--color-red-100);
   }
 
   .border-red-200 {
@@ -2209,10 +2230,6 @@
     padding-left: calc(var(--spacing) * 10);
   }
 
-  .pl-13 {
-    padding-left: calc(var(--spacing) * 13);
-  }
-
   .text-center {
     text-align: center;
   }
@@ -2850,6 +2867,16 @@
       background-color: var(--color-amber-700);
     }
 
+    .hover\:bg-black\/5:hover {
+      background-color: #0000000d;
+    }
+
+    @supports (color: color-mix(in lab, red, red)) {
+      .hover\:bg-black\/5:hover {
+        background-color: color-mix(in oklab, var(--color-black) 5%, transparent);
+      }
+    }
+
     .hover\:bg-blue-50:hover {
       background-color: var(--color-blue-50);
     }
@@ -3159,12 +3186,32 @@
   }
 
   @media (min-width: 40rem) {
+    .sm\:top-20 {
+      top: calc(var(--spacing) * 20);
+    }
+
+    .sm\:right-4 {
+      right: calc(var(--spacing) * 4);
+    }
+
     .sm\:left-auto {
       left: auto;
     }
 
+    .sm\:ml-4 {
+      margin-left: calc(var(--spacing) * 4);
+    }
+
     .sm\:block {
       display: block;
+    }
+
+    .sm\:hidden {
+      display: none;
+    }
+
+    .sm\:inline {
+      display: inline;
     }
 
     .sm\:h-auto {
@@ -3243,6 +3290,10 @@
 
     .sm\:pt-5 {
       padding-top: calc(var(--spacing) * 5);
+    }
+
+    .sm\:pl-4 {
+      padding-left: calc(var(--spacing) * 4);
     }
 
     .sm\:text-right {
@@ -3427,6 +3478,16 @@
     }
   }
 
+  .dark\:border-emerald-900\/50:where(.dark, .dark *) {
+    border-color: #004e3b80;
+  }
+
+  @supports (color: color-mix(in lab, red, red)) {
+    .dark\:border-emerald-900\/50:where(.dark, .dark *) {
+      border-color: color-mix(in oklab, var(--color-emerald-900) 50%, transparent);
+    }
+  }
+
   .dark\:border-emerald-900\/60:where(.dark, .dark *) {
     border-color: #004e3b99;
   }
@@ -3461,6 +3522,16 @@
 
   .dark\:border-red-900:where(.dark, .dark *) {
     border-color: var(--color-red-900);
+  }
+
+  .dark\:border-red-900\/50:where(.dark, .dark *) {
+    border-color: #82181a80;
+  }
+
+  @supports (color: color-mix(in lab, red, red)) {
+    .dark\:border-red-900\/50:where(.dark, .dark *) {
+      border-color: color-mix(in oklab, var(--color-red-900) 50%, transparent);
+    }
   }
 
   .dark\:border-red-900\/60:where(.dark, .dark *) {
@@ -4347,6 +4418,16 @@
     @supports (color: color-mix(in lab, red, red)) {
       .dark\:hover\:bg-teal-950\/40:where(.dark, .dark *):hover {
         background-color: color-mix(in oklab, var(--color-teal-950) 40%, transparent);
+      }
+    }
+
+    .dark\:hover\:bg-white\/10:where(.dark, .dark *):hover {
+      background-color: #ffffff1a;
+    }
+
+    @supports (color: color-mix(in lab, red, red)) {
+      .dark\:hover\:bg-white\/10:where(.dark, .dark *):hover {
+        background-color: color-mix(in oklab, var(--color-white) 10%, transparent);
       }
     }
 

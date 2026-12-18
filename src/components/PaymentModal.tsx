@@ -21,11 +21,18 @@ interface PaymentModalProps {
 }
 
 export function PaymentModal({ currentUser, users, selectedDebt, onClose, onSuccess }: PaymentModalProps) {
+  const isCreditor = Boolean(selectedDebt && phonesMatch(selectedDebt.creditorPhone, currentUser.phone));
   const otherUsers = users.filter(u => !phonesMatch(u.phone, currentUser.phone));
   const [debtId] = useState(selectedDebt ? selectedDebt.id : '');
   const [selectedReceiverPhone, setSelectedReceiverPhone] = useState(otherUsers[0]?.phone || '');
   const [amount, setAmount] = useState(() => numberToCurrencyInput(selectedDebt?.amount));
-  const [note, setNote] = useState(selectedDebt ? `Pagamento referente a: ${selectedDebt.description}` : 'Pagamento parcial/total');
+  const [note, setNote] = useState(
+    selectedDebt
+      ? isCreditor
+        ? `Recebimento referente a: ${selectedDebt.description}`
+        : `Pagamento referente a: ${selectedDebt.description}`
+      : 'Pagamento parcial/total'
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [copiedPix, setCopiedPix] = useState(false);
@@ -73,15 +80,22 @@ export function PaymentModal({ currentUser, users, selectedDebt, onClose, onSucc
       return;
     }
 
+    let payerPhone = currentUser.phone;
     let receiverPhone = '';
+    let recordedByPhone: string | undefined = undefined;
     if (selectedDebt) {
-      receiverPhone = phonesMatch(selectedDebt.creditorPhone, currentUser.phone)
-        ? selectedDebt.debtorPhone
-        : selectedDebt.creditorPhone;
+      if (isCreditor) {
+        payerPhone = selectedDebt.debtorPhone;
+        receiverPhone = selectedDebt.creditorPhone;
+        recordedByPhone = currentUser.phone;
+      } else {
+        payerPhone = currentUser.phone;
+        receiverPhone = selectedDebt.creditorPhone;
+      }
     } else {
       receiverPhone = selectedReceiverPhone || otherUsers[0]?.phone || '';
     }
-    if (!receiverPhone) {
+    if (!receiverPhone || !payerPhone) {
       setError('Selecione a pessoa que vai receber este pagamento.');
       return;
     }
@@ -92,10 +106,11 @@ export function PaymentModal({ currentUser, users, selectedDebt, onClose, onSucc
     try {
       await tedevoClient.addPayment({
         debtId: debtId || undefined,
-        payerPhone: currentUser.phone,
+        payerPhone,
         receiverPhone,
         amount: numAmount,
-        note
+        note,
+        recordedByPhone
       });
 
       onSuccess();
@@ -107,16 +122,18 @@ export function PaymentModal({ currentUser, users, selectedDebt, onClose, onSucc
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm">
       <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 p-5 sm:p-8 relative">
         <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800 mb-6">
           <div>
             <h3 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <CheckCircle2 className="w-5 h-5 text-teal-600" />
-              <span>Registrar Pagamento</span>
+              <span>{isCreditor ? 'Registrar Recebimento' : 'Registrar Pagamento'}</span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Abatimento parcial ou quitação de débito.
+              {isCreditor
+                ? 'Dar baixa parcial ou total no valor recebido.'
+                : 'Abatimento parcial ou quitação de débito.'}
             </p>
           </div>
           <button
@@ -149,7 +166,10 @@ export function PaymentModal({ currentUser, users, selectedDebt, onClose, onSucc
               Saldo pendente atual: <strong className={phonesMatch(selectedDebt.debtorPhone, currentUser.phone) ? 'text-red-600 dark:text-red-400 font-bold' : 'text-emerald-600 dark:text-emerald-400 font-bold'}>R$ {formatBrl(selectedDebt.amount)}</strong>
             </div>
             <div className="text-slate-500 mt-0.5 text-[11px]">
-              Credor: <strong className="text-slate-700 dark:text-slate-200">{getUserName(selectedDebt.creditorPhone)}</strong>
+              {isCreditor ? 'Devedor:' : 'Credor:'}{' '}
+              <strong className="text-slate-700 dark:text-slate-200">
+                {getUserName(isCreditor ? selectedDebt.debtorPhone : selectedDebt.creditorPhone)}
+              </strong>
             </div>
 
             {phonesMatch(selectedDebt.debtorPhone, currentUser.phone) && pixToCopy && (
@@ -266,7 +286,8 @@ export function PaymentModal({ currentUser, users, selectedDebt, onClose, onSucc
           )}
           <div>
             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-              Valor Pago (R$) {selectedDebt && `(Máx: R$ ${formatBrl(selectedDebt.amount)})`}
+              {isCreditor ? 'Valor Recebido (R$)' : 'Valor Pago (R$)'}{' '}
+              {selectedDebt && `(Máx: R$ ${formatBrl(selectedDebt.amount)})`}
             </label>
             <div className="relative">
               <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 text-slate-400">
@@ -323,7 +344,11 @@ export function PaymentModal({ currentUser, users, selectedDebt, onClose, onSucc
               disabled={loading}
               className="px-6 py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-semibold shadow-lg shadow-teal-600/20 active:scale-95 transition-all"
             >
-              {loading ? 'Salvando...' : 'Confirmar Pagamento'}
+              {loading
+                ? 'Salvando...'
+                : isCreditor
+                  ? 'Confirmar Recebimento'
+                  : 'Confirmar Pagamento'}
             </button>
           </div>
         </form>

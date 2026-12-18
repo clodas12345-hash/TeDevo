@@ -83,16 +83,150 @@ export const firebaseRuntimeConfig = {
 };
 
 const APK_CHUNK_SENDER = '0000000000';
-const APK_RAW_CHUNK_BYTES = 200 * 1024; // 200 KB per chunk (~273 KB base64, strictly under 350,000 rule limit)
+const APK_RAW_CHUNK_BYTES = 330 * 1024; // 330 KB per chunk (~451 KB base64, strictly under 500,000 rule limit & max throughput)
+
+function firestoreRestDocUrl(collectionName: string, docId: string): string {
+  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseRuntimeConfig.projectId
+  )}/databases/${encodeURIComponent(firebaseRuntimeConfig.databaseId)}/documents/${encodeURIComponent(
+    collectionName
+  )}/${encodeURIComponent(docId)}`;
+  return firebaseRuntimeConfig.apiKey
+    ? `${base}?key=${encodeURIComponent(firebaseRuntimeConfig.apiKey)}`
+    : base;
+}
+
+async function firestoreRestGetStringFields(
+  collectionName: string,
+  docId: string,
+  authToken?: string | null,
+  timeoutMs: number = 5000
+): Promise<Record<string, string> | null> {
+  const url = firestoreRestDocUrl(collectionName, docId);
+  const headers: Record<string, string> = {};
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const out: Record<string, string> = {};
+    if (json && json.fields && typeof json.fields === 'object') {
+      for (const [k, v] of Object.entries(json.fields as Record<string, any>)) {
+        if (v && typeof v.stringValue === 'string') {
+          out[k] = v.stringValue;
+        }
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function firestoreRestPatchStringFields(
+  collectionName: string,
+  docId: string,
+  stringFields: Record<string, string>,
+  authToken?: string | null,
+  timeoutMs: number = 20000
+): Promise<void> {
+  const url = firestoreRestDocUrl(collectionName, docId);
+  const fields: Record<string, { stringValue: string }> = {};
+  for (const [key, value] of Object.entries(stringFields)) {
+    fields[key] = { stringValue: value };
+  }
+  const body = JSON.stringify({ fields });
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json'
+  };
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+  }
+
+  const maxAttempts = 4;
+  let lastError: Error | null = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        method: 'PATCH',
+        headers,
+        body,
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+
+      if (res.ok) {
+        return;
+      }
+
+      const errText = await res.text().catch(() => '');
+      const status = res.status;
+      // Do not retry client schema/permission rejections
+      if (status === 400 || status === 403) {
+        throw new Error(`Erro HTTP ${status} ao gravar ${collectionName}/${docId}: ${errText.slice(0, 200)}`);
+      }
+      lastError = new Error(`Falha temporária HTTP ${status}: ${errText.slice(0, 160)}`);
+    } catch (err: any) {
+      clearTimeout(timer);
+      if (err?.message?.startsWith('Erro HTTP 400') || err?.message?.startsWith('Erro HTTP 403')) {
+        throw err;
+      }
+      lastError =
+        err?.name === 'AbortError'
+          ? new Error(`Tempo esgotado (${Math.round(timeoutMs / 1000)}s) enviando parte do APK.`)
+          : err instanceof Error
+          ? err
+          : new Error(String(err));
+    }
+
+    if (attempt < maxAttempts) {
+      const delayMs = 350 * attempt;
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+    }
+  }
+
+  throw lastError || new Error(`Falha ao gravar ${collectionName}/${docId} na nuvem.`);
+}
+
+async function firestoreRestDeleteDoc(
+  collectionName: string,
+  docId: string,
+  authToken?: string | null,
+  timeoutMs: number = 8000
+): Promise<void> {
+  const url = firestoreRestDocUrl(collectionName, docId);
+  const headers: Record<string, string> = {};
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    await fetch(url, { method: 'DELETE', headers, signal: controller.signal });
+  } catch {
+    // Best effort delete
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
   const step = 8192;
-  let binary = '';
+  const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += step) {
     const slice = bytes.subarray(i, Math.min(i + step, bytes.length));
-    binary += String.fromCharCode(...slice);
+    parts.push(String.fromCharCode(...slice));
   }
-  return btoa(binary);
+  return btoa(parts.join(''));
 }
 
 async function uint8ArrayToBase64Async(bytes: Uint8Array): Promise<string> {
@@ -124,9 +258,9 @@ function base64ToUint8Array(b64: string): Uint8Array {
 
 /**
  * Deletes all chunks for a specific uploadId using deterministic document IDs.
- * Takes 0 bytes of query payload and commits in ~100ms without memory exhaustion.
+ * Bounded with a timeout so cleanup never stalls APK uploads.
  */
-async function purgeOldApkByUploadId(oldUploadId: string, maxChunks: number = 350): Promise<void> {
+async function purgeOldApkByUploadId(oldUploadId: string, maxChunks: number = 400): Promise<void> {
   if (!oldUploadId) return;
   try {
     for (let i = 0; i < maxChunks; i += 400) {
@@ -136,7 +270,10 @@ async function purgeOldApkByUploadId(oldUploadId: string, maxChunks: number = 35
         const chunkId = `apkc_${oldUploadId}_${String(idx).padStart(4, '0')}`;
         batch.delete(doc(db, 'profileUpdates', chunkId));
       }
-      await batch.commit();
+      await Promise.race([
+        batch.commit(),
+        new Promise<void>(resolve => setTimeout(resolve, 6000))
+      ]);
     }
   } catch (err) {
     console.warn('purgeOldApkByUploadId warning:', err);
@@ -145,27 +282,36 @@ async function purgeOldApkByUploadId(oldUploadId: string, maxChunks: number = 35
 
 /**
  * Fast purge of the active APK record and its chunks.
- * Fast, atomic, and finishes in < 250ms with zero heavy chunk downloads.
+ * Uses direct REST GET/DELETE so cleanup never blocks upload progress.
  */
-async function purgeAllApkChunksAndRecords(): Promise<number> {
+async function startBackgroundApkPurge(authToken?: string | null): Promise<{
+  deletedCount: number;
+  done: Promise<void>;
+}> {
   let deletedCount = 0;
+  let oldId = '';
+  let count = 0;
+
   try {
-    const latestRef = doc(db, 'apkUpdates', 'latest');
-    const latestSnap = await getDoc(latestRef).catch(() => null);
-    if (latestSnap && latestSnap.exists()) {
-      const lData = latestSnap.data() as ApkUpdateInfo;
-      const oldId = lData.id;
+    const lData = await firestoreRestGetStringFields('apkUpdates', 'latest', authToken);
+    if (lData && lData.id) {
+      oldId = lData.id;
       const countMatch = (lData.downloadUrl || '').match(/[?&]c=(\d+)/);
-      const count = countMatch ? Math.max(10, Math.min(600, Number(countMatch[1]))) : 350;
-      if (oldId) {
-        await purgeOldApkByUploadId(oldId, count);
-        deletedCount = count;
-      }
-      await deleteDoc(latestRef).catch(() => {});
+      count = countMatch ? Math.max(10, Math.min(1200, Number(countMatch[1]))) : 400;
+      deletedCount = count;
+      await firestoreRestDeleteDoc('apkUpdates', 'latest', authToken);
     }
   } catch (err) {
-    console.warn('purgeAllApkChunksAndRecords warning:', err);
+    console.warn('startBackgroundApkPurge warning:', err);
   }
+
+  const done = oldId ? purgeOldApkByUploadId(oldId, count) : Promise.resolve();
+  return { deletedCount, done };
+}
+
+async function purgeAllApkChunksAndRecords(authToken?: string | null): Promise<number> {
+  const { deletedCount, done } = await startBackgroundApkPurge(authToken);
+  await done;
   return deletedCount;
 }
 let dbInstance: Firestore;
@@ -3016,64 +3162,82 @@ export const firebaseDbService = {
     const now = new Date();
     const nowIso = now.toISOString();
 
+    const authToken = await auth.currentUser?.getIdToken().catch(() => null);
+
     options.onProgress?.(3);
 
-    // CRITICAL: Delete previous active APK chunks directly by ID (takes <100ms, 0 bytes query payload)
-    const deletedCount = await purgeAllApkChunksAndRecords();
+    // Read file bytes AND prepare cleanup in parallel so upload starts immediately
+    const [arrayBuffer, purgeHandle] = await Promise.all([
+      file.arrayBuffer(),
+      startBackgroundApkPurge(authToken)
+    ]);
+    const deletedCount = purgeHandle.deletedCount;
+    const fullBytes = new Uint8Array(arrayBuffer);
 
     options.onProgress?.(6);
 
-    const arrayBuffer = await file.arrayBuffer();
-    const fullBytes = new Uint8Array(arrayBuffer);
-
-    // Upload chunks in batches of 6 for high speed, reliability, and atomic commit
-    const BATCH_SIZE = 6;
+    // Upload 330 KB chunks via 8 parallel HTTP/2 REST PATCH streams
+    // ~2.6 MB per network round-trip with automatic retries and smooth progress updates
+    const CONCURRENCY = 8;
+    let nextIdx = 0;
     let uploadedChunks = 0;
 
-    for (let start = 0; start < totalChunks; start += BATCH_SIZE) {
-      const batch = writeBatch(db);
-      const end = Math.min(start + BATCH_SIZE, totalChunks);
+    const uploadWorker = async () => {
+      while (true) {
+        const idx = nextIdx++;
+        if (idx >= totalChunks) return;
 
-      for (let idx = start; idx < end; idx++) {
         const byteStart = idx * APK_RAW_CHUNK_BYTES;
         const byteEnd = Math.min(byteStart + APK_RAW_CHUNK_BYTES, fullBytes.length);
         const slice = fullBytes.subarray(byteStart, byteEnd);
         const base64Data = uint8ArrayToBase64(slice);
         const chunkId = `apkc_${uploadId}_${String(idx).padStart(4, '0')}`;
 
-        batch.set(doc(db, 'profileUpdates', chunkId), {
-          id: chunkId,
-          targetPhone: ADMIN_APK_UPDATE_PHONE,
-          senderPhone: APK_CHUNK_SENDER,
-          proposedName: uploadId,
-          proposedAvatar: base64Data,
-          proposedPixKey: `${idx}:${totalChunks}:${file.size}`,
-          note: safeFileName,
-          status: 'accepted',
-          createdAt: nowIso
-        });
-      }
+        await firestoreRestPatchStringFields(
+          'profileUpdates',
+          chunkId,
+          {
+            id: chunkId,
+            targetPhone: ADMIN_APK_UPDATE_PHONE,
+            senderPhone: APK_CHUNK_SENDER,
+            proposedName: uploadId,
+            proposedAvatar: base64Data,
+            proposedPixKey: `${idx}:${totalChunks}:${file.size}`,
+            note: safeFileName,
+            status: 'accepted',
+            createdAt: nowIso
+          },
+          authToken
+        );
 
-      await batch.commit();
-      uploadedChunks += (end - start);
-      const pct = Math.min(95, Math.max(8, Math.round((uploadedChunks / totalChunks) * 88) + 6));
-      options.onProgress?.(pct);
-    }
+        uploadedChunks += 1;
+        const pct = Math.min(95, Math.max(7, Math.round((uploadedChunks / totalChunks) * 89) + 6));
+        options.onProgress?.(pct);
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(CONCURRENCY, totalChunks) }, () => uploadWorker());
+    await Promise.all([...workers, purgeHandle.done]);
 
     const downloadUrl = `https://tedevo-cloud.app/apk-cloud/${uploadId}/${encodeURIComponent(safeFileName)}?c=${totalChunks}`;
     const autoVersion =
       (options.version || '').trim().slice(0, 30) ||
       `${now.getDate().toString().padStart(2, '0')}.${(now.getMonth() + 1).toString().padStart(2, '0')}`;
 
-    // Write apkUpdates/latest with strictly the 6 allowed fields from security rules
-    await setDoc(doc(db, 'apkUpdates', 'latest'), {
-      id: uploadId,
-      version: autoVersion,
-      message: 'Nova versão do aplicativo TeDevo disponível na nuvem! Toque para baixar e atualizar.',
-      downloadUrl: downloadUrl.slice(0, 500),
-      publishedBy: ADMIN_APK_UPDATE_PHONE,
-      publishedAt: nowIso
-    });
+    // Write apkUpdates/latest via REST with strictly the 6 allowed fields from security rules
+    await firestoreRestPatchStringFields(
+      'apkUpdates',
+      'latest',
+      {
+        id: uploadId,
+        version: autoVersion,
+        message: 'Nova versão do aplicativo TeDevo disponível na nuvem! Toque para baixar e atualizar.',
+        downloadUrl: downloadUrl.slice(0, 500),
+        publishedBy: ADMIN_APK_UPDATE_PHONE,
+        publishedAt: nowIso
+      },
+      authToken
+    );
 
     options.onProgress?.(100);
 
@@ -3123,9 +3287,19 @@ export const firebaseDbService = {
     }
 
     onProgress?.(5);
-    const snap = await getDocs(
-      query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(800))
-    );
+    let snap = targetUploadId
+      ? await getDocs(
+          query(collection(db, 'profileUpdates'), where('proposedName', '==', targetUploadId), limit(1200))
+        )
+      : await getDocs(
+          query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(1200))
+        );
+
+    if (snap.empty && targetUploadId) {
+      snap = await getDocs(
+        query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(1200))
+      );
+    }
 
     if (snap.empty) {
       throw new Error('Nenhum arquivo .apk encontrado na nuvem no momento.');

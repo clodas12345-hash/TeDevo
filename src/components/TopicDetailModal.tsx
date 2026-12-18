@@ -1,9 +1,22 @@
 import { useState } from 'react';
 import { User, Debt } from '../types';
 import { UserAvatar, copyToClipboard } from './UserAvatar';
+import { tedevoClient } from '../services/tedevoClient';
 import { phonesMatch, normalizePhone } from '../utils/phone';
 import { formatBrl } from '../utils/currency';
-import { ArrowUpRight, ArrowDownLeft, DollarSign, X, ChevronDown, ChevronRight, Plus, Copy, Check } from 'lucide-react';
+import {
+  ArrowUpRight,
+  ArrowDownLeft,
+  DollarSign,
+  X,
+  ChevronDown,
+  ChevronRight,
+  Plus,
+  Copy,
+  Check,
+  CheckCircle2,
+  Loader2
+} from 'lucide-react';
 
 export type KpiTopic = 'owe' | 'receive' | 'balance';
 
@@ -16,6 +29,7 @@ interface TopicDetailModalProps {
   onClose: () => void;
   onOpenPaymentForDebt: (debt: Debt) => void;
   onOpenAddDebt: () => void;
+  onQuickSettled?: () => Promise<void> | void;
 }
 
 interface MemberGroup {
@@ -46,10 +60,13 @@ export function TopicDetailModal({
   debts,
   onClose,
   onOpenPaymentForDebt,
-  onOpenAddDebt
+  onOpenAddDebt,
+  onQuickSettled
 }: TopicDetailModalProps) {
   const [expandedMembers, setExpandedMembers] = useState<Record<string, boolean>>({});
   const [copiedPixPhone, setCopiedPixPhone] = useState<string | null>(null);
+  const [settlingDebtId, setSettlingDebtId] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const toggleMember = (phone: string) => {
     setExpandedMembers(prev => ({ ...prev, [phone]: !prev[phone] }));
@@ -60,6 +77,37 @@ export function TopicDetailModal({
     if (ok) {
       setCopiedPixPhone(phone);
       setTimeout(() => setCopiedPixPhone(null), 2000);
+    }
+  };
+
+  const handleQuickMarkPaid = async (debt: Debt) => {
+    if (settlingDebtId) return;
+    const isIOwe = phonesMatch(debt.debtorPhone, currentUser.phone);
+    setSettlingDebtId(debt.id);
+    setActionFeedback(null);
+    try {
+      await tedevoClient.addPayment({
+        debtId: debt.id,
+        payerPhone: isIOwe ? currentUser.phone : debt.debtorPhone,
+        receiverPhone: isIOwe ? debt.creditorPhone : debt.creditorPhone,
+        amount: debt.amount,
+        note: isIOwe ? `Pago: ${debt.description}` : `Recebido/Pago: ${debt.description}`,
+        recordedByPhone: isIOwe ? undefined : currentUser.phone
+      });
+      setActionFeedback({
+        ok: true,
+        text: isIOwe
+          ? `Conta "${debt.description}" marcada como paga (R$ ${formatBrl(debt.amount)})!`
+          : `Recebimento de "${debt.description}" confirmado (R$ ${formatBrl(debt.amount)})!`
+      });
+      await onQuickSettled?.();
+    } catch (err: any) {
+      setActionFeedback({
+        ok: false,
+        text: err?.message || 'Não foi possível dar baixa nesta conta.'
+      });
+    } finally {
+      setSettlingDebtId(null);
     }
   };
 
@@ -300,6 +348,24 @@ export function TopicDetailModal({
 
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 overscroll-contain">
+          {actionFeedback && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 border ${
+                actionFeedback.ok
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+              }`}
+            >
+              <span>{actionFeedback.text}</span>
+              <button
+                type="button"
+                onClick={() => setActionFeedback(null)}
+                className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {/* 1. VOCÊ DEVE */}
           {topic === 'owe' && (
             <>
@@ -374,47 +440,67 @@ export function TopicDetailModal({
                         </div>
                       </div>
 
-                      <div className="mt-3 pl-13 space-y-2">
-                        {group.debts.map(debt => (
-                          <div
-                            key={debt.id}
-                            className="flex items-center justify-between gap-3 py-2 border-t border-slate-100 dark:border-slate-800/80"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
-                                {debt.description}
-                              </p>
-                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                <span>{debt.category}</span>
-                                <span aria-hidden="true">·</span>
-                                <span>{debt.dueDate ? `Vence ${debt.dueDate}` : debt.date}</span>
-                                {debt.installmentNumber && debt.totalInstallments && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span>
-                                      Parcela {debt.installmentNumber}/{debt.totalInstallments}
-                                    </span>
-                                  </>
-                                )}
+                      <div className="mt-3 pl-3 sm:pl-4 ml-2 sm:ml-4 border-l-2 border-red-100 dark:border-red-900/50 space-y-2">
+                        {group.debts.map(debt => {
+                          const isBusy = settlingDebtId === debt.id;
+                          return (
+                            <div
+                              key={debt.id}
+                              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 py-2.5 border-t border-slate-100 dark:border-slate-800/80"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center justify-between gap-2">
+                                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                    {debt.description}
+                                  </p>
+                                  <span className="sm:hidden text-xs font-bold text-red-600 dark:text-red-400 tabular-nums shrink-0">
+                                    {formatMoney(debt.amount)}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                  <span>{debt.category}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{debt.dueDate ? `Vence ${debt.dueDate}` : debt.date}</span>
+                                  {debt.installmentNumber && debt.totalInstallments && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>
+                                        Parcela {debt.installmentNumber}/{debt.totalInstallments}
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex items-center justify-end gap-2 shrink-0">
+                                <span className="hidden sm:inline text-xs font-bold text-red-600 dark:text-red-400 tabular-nums">
+                                  {formatMoney(debt.amount)}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => onOpenPaymentForDebt(debt)}
+                                  className="min-h-[34px] px-3 py-1.5 bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center gap-1 shadow-xs active:scale-95"
+                                >
+                                  <DollarSign className="w-3.5 h-3.5" />
+                                  <span>Pagar</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleQuickMarkPaid(debt)}
+                                  className="min-h-[34px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center gap-1 shadow-xs active:scale-95"
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>{isBusy ? 'Salvando...' : 'Pago'}</span>
+                                </button>
                               </div>
                             </div>
-                            <div className="flex items-center gap-2.5 shrink-0">
-                              <span className="text-xs font-bold text-red-600 dark:text-red-400 tabular-nums">
-                                {formatMoney(debt.amount)}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onClose();
-                                  onOpenPaymentForDebt(debt);
-                                }}
-                                className="min-h-[36px] px-3 py-1.5 bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap"
-                              >
-                                Pagar
-                              </button>
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   ))}
@@ -478,35 +564,67 @@ export function TopicDetailModal({
                         </div>
                       </div>
 
-                      <div className="mt-3 pl-13 space-y-2">
-                        {group.debts.map(debt => (
-                          <div
-                            key={debt.id}
-                            className="flex items-center justify-between gap-3 py-2 border-t border-slate-100 dark:border-slate-800/80"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
-                                {debt.description}
-                              </p>
-                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                <span>{debt.category}</span>
-                                <span aria-hidden="true">·</span>
-                                <span>{debt.dueDate ? `Vence ${debt.dueDate}` : debt.date}</span>
-                                {debt.installmentNumber && debt.totalInstallments && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span>
-                                      Parcela {debt.installmentNumber}/{debt.totalInstallments}
-                                    </span>
-                                  </>
-                                )}
+                      <div className="mt-3 pl-3 sm:pl-4 ml-2 sm:ml-4 border-l-2 border-emerald-100 dark:border-emerald-900/50 space-y-2">
+                        {group.debts.map(debt => {
+                          const isBusy = settlingDebtId === debt.id;
+                          return (
+                            <div
+                              key={debt.id}
+                              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 py-2.5 border-t border-slate-100 dark:border-slate-800/80"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center justify-between gap-2">
+                                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                    {debt.description}
+                                  </p>
+                                  <span className="sm:hidden text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
+                                    {formatMoney(debt.amount)}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                  <span>{debt.category}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{debt.dueDate ? `Vence ${debt.dueDate}` : debt.date}</span>
+                                  {debt.installmentNumber && debt.totalInstallments && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>
+                                        Parcela {debt.installmentNumber}/{debt.totalInstallments}
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex items-center justify-end gap-2 shrink-0">
+                                <span className="hidden sm:inline text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                  {formatMoney(debt.amount)}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => onOpenPaymentForDebt(debt)}
+                                  className="min-h-[34px] px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center gap-1 shadow-xs active:scale-95"
+                                >
+                                  <DollarSign className="w-3.5 h-3.5" />
+                                  <span>Receber</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleQuickMarkPaid(debt)}
+                                  className="min-h-[34px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center gap-1 shadow-xs active:scale-95"
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>{isBusy ? 'Salvando...' : 'Pago'}</span>
+                                </button>
                               </div>
                             </div>
-                            <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
-                              {formatMoney(debt.amount)}
-                            </span>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   ))}
@@ -615,33 +733,73 @@ export function TopicDetailModal({
                         </button>
 
                         {hasDebts && isExpanded && (
-                          <div className="mt-2 pl-13 space-y-2">
+                          <div className="mt-2 pl-3 sm:pl-4 ml-2 sm:ml-4 border-l-2 border-slate-200 dark:border-slate-700 space-y-2">
                             {member.debts.map(debt => {
                               const iOwe = phonesMatch(debt.debtorPhone, currentUser.phone);
+                              const isBusy = settlingDebtId === debt.id;
                               return (
                                 <div
                                   key={debt.id}
-                                  className="flex items-center justify-between gap-3 py-2 border-t border-slate-100 dark:border-slate-800/80"
+                                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 py-2.5 border-t border-slate-100 dark:border-slate-800/80"
                                 >
                                   <div className="min-w-0">
-                                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
-                                      {debt.description}
-                                    </p>
+                                    <div className="flex items-center justify-between gap-2">
+                                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                        {debt.description}
+                                      </p>
+                                      <span
+                                        className={`sm:hidden text-xs font-bold tabular-nums shrink-0 ${
+                                          iOwe
+                                            ? 'text-red-600 dark:text-red-400'
+                                            : 'text-emerald-600 dark:text-emerald-400'
+                                        }`}
+                                      >
+                                        {iOwe ? `- ${formatMoney(debt.amount)}` : `+ ${formatMoney(debt.amount)}`}
+                                      </span>
+                                    </div>
                                     <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                                       <span>{iOwe ? 'Você deve' : 'Te deve'}</span>
                                       <span aria-hidden="true">·</span>
                                       <span>{debt.dueDate ? `Vence ${debt.dueDate}` : debt.date}</span>
                                     </div>
                                   </div>
-                                  <span
-                                    className={`text-xs font-bold tabular-nums shrink-0 ${
-                                      iOwe
-                                        ? 'text-red-600 dark:text-red-400'
-                                        : 'text-emerald-600 dark:text-emerald-400'
-                                    }`}
-                                  >
-                                    {iOwe ? `- ${formatMoney(debt.amount)}` : `+ ${formatMoney(debt.amount)}`}
-                                  </span>
+                                  <div className="flex items-center justify-end gap-2 shrink-0">
+                                    <span
+                                      className={`hidden sm:inline text-xs font-bold tabular-nums shrink-0 ${
+                                        iOwe
+                                          ? 'text-red-600 dark:text-red-400'
+                                          : 'text-emerald-600 dark:text-emerald-400'
+                                      }`}
+                                    >
+                                      {iOwe ? `- ${formatMoney(debt.amount)}` : `+ ${formatMoney(debt.amount)}`}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => onOpenPaymentForDebt(debt)}
+                                      className={`min-h-[34px] px-3 py-1.5 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center gap-1 shadow-xs active:scale-95 ${
+                                        iOwe
+                                          ? 'bg-teal-600 hover:bg-teal-700'
+                                          : 'bg-blue-600 hover:bg-blue-700'
+                                      }`}
+                                    >
+                                      <DollarSign className="w-3.5 h-3.5" />
+                                      <span>{iOwe ? 'Pagar' : 'Receber'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleQuickMarkPaid(debt)}
+                                      className="min-h-[34px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center gap-1 shadow-xs active:scale-95"
+                                    >
+                                      {isBusy ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <CheckCircle2 className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>{isBusy ? 'Salvando...' : 'Pago'}</span>
+                                    </button>
+                                  </div>
                                 </div>
                               );
                             })}

@@ -542,6 +542,7 @@ export const offlinePreviewDb = {
     receiverPhone: string;
     amount: number;
     note?: string;
+    recordedByPhone?: string;
   }) {
     const db = loadOfflineDb();
     const cleanPayer = normalizePhone(payload.payerPhone);
@@ -569,17 +570,36 @@ export const offlinePreviewDb = {
     }
 
     const payerName = db.users.find(u => normalizePhone(u.phone) === cleanPayer)?.name || 'Alguém';
-    db.notifications.push({
-      id: 'n_' + Date.now(),
-      recipientPhone: cleanReceiver,
-      senderPhone: cleanPayer,
-      type: 'payment_received',
-      title: 'Pagamento Recebido! 💸',
-      message: `${payerName} efetuou um pagamento de R$ ${paymentAmount.toFixed(2)} (${payload.note || 'Quitação/Abatimento'}).`,
-      relatedId: payment.id,
-      read: false,
-      createdAt: new Date().toISOString()
-    });
+    const receiverName = db.users.find(u => normalizePhone(u.phone) === cleanReceiver)?.name || 'Alguém';
+    const isRecordedByReceiver = Boolean(
+      payload.recordedByPhone && normalizePhone(payload.recordedByPhone) === cleanReceiver
+    );
+
+    db.notifications.push(
+      isRecordedByReceiver
+        ? {
+            id: 'n_' + Date.now(),
+            recipientPhone: cleanPayer,
+            senderPhone: cleanReceiver,
+            type: 'payment_received',
+            title: 'Recebimento Confirmado! ✅',
+            message: `${receiverName} deu baixa no pagamento de R$ ${paymentAmount.toFixed(2)} (${payload.note || 'Recebimento/Quitação'}).`,
+            relatedId: payment.id,
+            read: false,
+            createdAt: new Date().toISOString()
+          }
+        : {
+            id: 'n_' + Date.now(),
+            recipientPhone: cleanReceiver,
+            senderPhone: cleanPayer,
+            type: 'payment_received',
+            title: 'Pagamento Recebido! 💸',
+            message: `${payerName} efetuou um pagamento de R$ ${paymentAmount.toFixed(2)} (${payload.note || 'Quitação/Abatimento'}).`,
+            relatedId: payment.id,
+            read: false,
+            createdAt: new Date().toISOString()
+          }
+    );
 
     saveOfflineDb(db);
     return { payment, debts: db.debts };

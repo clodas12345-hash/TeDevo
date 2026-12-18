@@ -1110,6 +1110,7 @@ export default function App() {
             onConfirmDebt={handleConfirmDebt}
             onSendReminders={handleSendDebtReminders}
             onOpenReminderSettings={() => openSettings('reminders')}
+            onQuickSettled={fetchData}
           />
         )}
 
@@ -1254,6 +1255,7 @@ export default function App() {
             setInitialDebtValues(undefined);
             setShowAddDebt(true);
           }}
+          onQuickSettled={fetchData}
         />
       )}
 

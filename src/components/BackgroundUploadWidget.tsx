@@ -22,8 +22,6 @@ export const BackgroundUploadWidget: React.FC<BackgroundUploadWidgetProps> = ({
   onToggleMinimize,
   onClose
 }) => {
-  if (status === 'idle') return null;
-
   // Auto-close after 8 seconds on success
   useEffect(() => {
     if (status === 'success') {
@@ -34,6 +32,8 @@ export const BackgroundUploadWidget: React.FC<BackgroundUploadWidgetProps> = ({
     }
   }, [status, onClose]);
 
+  if (status === 'idle') return null;
+
   const cleanFileName = fileName || 'TeDevo.apk';
   const clampedProgress = Math.max(0, Math.min(100, Math.round(progress)));
 
@@ -42,7 +42,7 @@ export const BackgroundUploadWidget: React.FC<BackgroundUploadWidgetProps> = ({
       <aside
         aria-label="Progresso de upload em segundo plano minimizado"
         onClick={onToggleMinimize}
-        className="fixed bottom-4 right-4 z-50 flex items-center gap-2.5 px-3.5 py-2 rounded-full shadow-2xl cursor-pointer transition-all duration-200 transform hover:scale-105 active:scale-95 bg-slate-900/95 text-white border border-blue-500/40 backdrop-blur-md"
+        className="fixed top-[calc(4.5rem+env(safe-area-inset-top,0px))] right-3 sm:top-20 sm:right-4 z-[70] flex items-center gap-2.5 px-3.5 py-2 rounded-full shadow-2xl cursor-pointer transition-all duration-200 transform hover:scale-105 active:scale-95 bg-slate-900/95 text-white border border-blue-500/40 backdrop-blur-md"
       >
         {status === 'uploading' && (
           <div className="flex items-center gap-2">
@@ -79,7 +79,7 @@ export const BackgroundUploadWidget: React.FC<BackgroundUploadWidgetProps> = ({
   return (
     <aside
       aria-label="Painel de upload de APK em segundo plano"
-      className="fixed bottom-4 right-4 left-4 sm:left-auto sm:w-96 z-50 rounded-2xl shadow-2xl transition-all duration-300 border bg-slate-900/95 backdrop-blur-xl border-slate-700/80 text-white p-4"
+      className="fixed top-[calc(4.5rem+env(safe-area-inset-top,0px))] right-3 left-3 sm:left-auto sm:top-20 sm:right-4 sm:w-96 z-[70] rounded-2xl shadow-2xl transition-all duration-300 border bg-slate-900/95 backdrop-blur-xl border-slate-700/80 text-white p-4"
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800">

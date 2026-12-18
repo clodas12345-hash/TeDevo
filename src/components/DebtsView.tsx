@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { User, Debt, AutoReminderConfig } from '../types';
+import { tedevoClient } from '../services/tedevoClient';
 import { phonesMatch, normalizePhone } from '../utils/phone';
 import { getLocalTodayIso, diffDaysIso, formatDateBr } from '../utils/date';
 import { formatBrl } from '../utils/currency';
@@ -13,7 +14,9 @@ import {
   BellRing,
   Send,
   Settings,
-  Check
+  Check,
+  CheckCircle2,
+  Loader2
 } from 'lucide-react';
 
 interface ReminderResult {
@@ -31,6 +34,7 @@ interface DebtsViewProps {
   onConfirmDebt: (debtId: string, status: 'confirmed' | 'rejected') => void;
   onSendReminders: (debtId?: string) => Promise<ReminderResult>;
   onOpenReminderSettings?: () => void;
+  onQuickSettled?: () => Promise<void> | void;
 }
 
 export function DebtsView({
@@ -42,10 +46,12 @@ export function DebtsView({
   onOpenPaymentForDebt,
   onConfirmDebt,
   onSendReminders,
-  onOpenReminderSettings
+  onOpenReminderSettings,
+  onQuickSettled
 }: DebtsViewProps) {
   const [filterStatus, setFilterStatus] = useState<'all' | 'overdue' | 'pending' | 'confirmed' | 'settled'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [settlingDebtId, setSettlingDebtId] = useState<string | null>(null);
   const todayIso = getLocalTodayIso();
 
   // Push reminder quick send state
@@ -57,6 +63,37 @@ export function DebtsView({
     type: 'success' | 'info' | 'error';
     text: string;
   } | null>(null);
+
+  const handleQuickMarkPaid = async (debt: Debt) => {
+    if (settlingDebtId) return;
+    const isIOwe = phonesMatch(debt.debtorPhone, currentUser.phone);
+    setSettlingDebtId(debt.id);
+    setReminderFeedback(null);
+    try {
+      await tedevoClient.addPayment({
+        debtId: debt.id,
+        payerPhone: isIOwe ? currentUser.phone : debt.debtorPhone,
+        receiverPhone: debt.creditorPhone,
+        amount: debt.amount,
+        note: isIOwe ? `Pago: ${debt.description}` : `Recebido/Pago: ${debt.description}`,
+        recordedByPhone: isIOwe ? undefined : currentUser.phone
+      });
+      setReminderFeedback({
+        type: 'success',
+        text: isIOwe
+          ? `Conta "${debt.description}" marcada como paga (R$ ${formatBrl(debt.amount)})!`
+          : `Recebimento de "${debt.description}" confirmado (R$ ${formatBrl(debt.amount)})!`
+      });
+      await onQuickSettled?.();
+    } catch (err: any) {
+      setReminderFeedback({
+        type: 'error',
+        text: err?.message || 'Erro ao dar baixa na dívida.'
+      });
+    } finally {
+      setSettlingDebtId(null);
+    }
+  };
 
   const getUserName = (phone: string) => {
     const u = users.find(user => phonesMatch(user.phone, phone));
@@ -542,15 +579,60 @@ export function DebtsView({
                       </>
                     )}
 
-                    {/* If confirmed and I am debtor, can pay (partial or full) */}
-                    {debt.status === 'confirmed' && isDebtor && (
-                      <button
-                        onClick={() => onOpenPaymentForDebt(debt)}
-                        className="px-3.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95"
-                      >
-                        <DollarSign className="w-3.5 h-3.5" />
-                        <span>Pagar (Parcial / Total)</span>
-                      </button>
+                    {/* If confirmed and I am debtor, can pay (partial or full) or quick mark paid */}
+                    {debt.status === 'confirmed' && isDebtor && debt.amount > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={settlingDebtId === debt.id}
+                          onClick={() => onOpenPaymentForDebt(debt)}
+                          className="px-3.5 py-1.5 bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95"
+                        >
+                          <DollarSign className="w-3.5 h-3.5" />
+                          <span>Pagar (Parcial / Total)</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={settlingDebtId === debt.id}
+                          onClick={() => handleQuickMarkPaid(debt)}
+                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95"
+                        >
+                          {settlingDebtId === debt.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>{settlingDebtId === debt.id ? 'Salvando...' : 'Pago'}</span>
+                        </button>
+                      </>
+                    )}
+
+                    {/* If I am creditor and debt is active, allow receiving (partial/full) or quick mark paid */}
+                    {isCreditor && debt.status !== 'settled' && debt.status !== 'rejected' && debt.amount > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={settlingDebtId === debt.id}
+                          onClick={() => onOpenPaymentForDebt(debt)}
+                          className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95"
+                        >
+                          <DollarSign className="w-3.5 h-3.5" />
+                          <span>Receber</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={settlingDebtId === debt.id}
+                          onClick={() => handleQuickMarkPaid(debt)}
+                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95"
+                        >
+                          {settlingDebtId === debt.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>{settlingDebtId === debt.id ? 'Salvando...' : 'Pago'}</span>
+                        </button>
+                      </>
                     )}
 
                     {/* If I am creditor and debt is pending/confirmed, allow sending push reminder or WhatsApp billing */}

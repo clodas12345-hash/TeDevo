@@ -12045,7 +12045,7 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // node_modules/@capacitor/app/dist/esm/index.js
-var App$1 = registerPlugin("App", { web: () => __vitePreload(() => import("./web-CB1ObDah.js").then((m) => new m.AppWeb()), []) });
+var App$1 = registerPlugin("App", { web: () => __vitePreload(() => import("./web-Dmf24E5i.js").then((m) => new m.AppWeb()), []) });
 // node_modules/lucide-react/dist/esm/shared/src/utils.js
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -52448,15 +52448,97 @@ var firebaseRuntimeConfig = {
 	apiKey: firebaseConfig.apiKey || ""
 };
 var APK_CHUNK_SENDER = "0000000000";
-var APK_RAW_CHUNK_BYTES = 204800;
+var APK_RAW_CHUNK_BYTES = 337920;
+function firestoreRestDocUrl(collectionName, docId) {
+	const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseRuntimeConfig.projectId)}/databases/${encodeURIComponent(firebaseRuntimeConfig.databaseId)}/documents/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+	return firebaseRuntimeConfig.apiKey ? `${base}?key=${encodeURIComponent(firebaseRuntimeConfig.apiKey)}` : base;
+}
+async function firestoreRestGetStringFields(collectionName, docId, authToken, timeoutMs = 5e3) {
+	const url = firestoreRestDocUrl(collectionName, docId);
+	const headers = {};
+	if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		const res = await fetch(url, {
+			method: "GET",
+			headers,
+			signal: controller.signal
+		});
+		if (!res.ok) return null;
+		const json = await res.json();
+		const out = {};
+		if (json && json.fields && typeof json.fields === "object") {
+			for (const [k, v] of Object.entries(json.fields)) if (v && typeof v.stringValue === "string") out[k] = v.stringValue;
+		}
+		return out;
+	} catch {
+		return null;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+async function firestoreRestPatchStringFields(collectionName, docId, stringFields, authToken, timeoutMs = 2e4) {
+	const url = firestoreRestDocUrl(collectionName, docId);
+	const fields = {};
+	for (const [key, value] of Object.entries(stringFields)) fields[key] = { stringValue: value };
+	const body = JSON.stringify({ fields });
+	const headers = { "Content-Type": "application/json" };
+	if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
+	const maxAttempts = 4;
+	let lastError = null;
+	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), timeoutMs);
+		try {
+			const res = await fetch(url, {
+				method: "PATCH",
+				headers,
+				body,
+				signal: controller.signal
+			});
+			clearTimeout(timer);
+			if (res.ok) return;
+			const errText = await res.text().catch(() => "");
+			const status = res.status;
+			if (status === 400 || status === 403) throw new Error(`Erro HTTP ${status} ao gravar ${collectionName}/${docId}: ${errText.slice(0, 200)}`);
+			lastError = /* @__PURE__ */ new Error(`Falha temporária HTTP ${status}: ${errText.slice(0, 160)}`);
+		} catch (err) {
+			clearTimeout(timer);
+			if (err?.message?.startsWith("Erro HTTP 400") || err?.message?.startsWith("Erro HTTP 403")) throw err;
+			lastError = err?.name === "AbortError" ? /* @__PURE__ */ new Error(`Tempo esgotado (${Math.round(timeoutMs / 1e3)}s) enviando parte do APK.`) : err instanceof Error ? err : new Error(String(err));
+		}
+		if (attempt < maxAttempts) {
+			const delayMs = 350 * attempt;
+			await new Promise((resolve) => setTimeout(resolve, delayMs));
+		}
+	}
+	throw lastError || /* @__PURE__ */ new Error(`Falha ao gravar ${collectionName}/${docId} na nuvem.`);
+}
+async function firestoreRestDeleteDoc(collectionName, docId, authToken, timeoutMs = 8e3) {
+	const url = firestoreRestDocUrl(collectionName, docId);
+	const headers = {};
+	if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		await fetch(url, {
+			method: "DELETE",
+			headers,
+			signal: controller.signal
+		});
+	} catch {} finally {
+		clearTimeout(timer);
+	}
+}
 function uint8ArrayToBase64(bytes) {
 	const step = 8192;
-	let binary = "";
+	const parts = [];
 	for (let i = 0; i < bytes.length; i += step) {
 		const slice = bytes.subarray(i, Math.min(i + step, bytes.length));
-		binary += String.fromCharCode(...slice);
+		parts.push(String.fromCharCode(...slice));
 	}
-	return btoa(binary);
+	return btoa(parts.join(""));
 }
 function base64ToUint8Array(b64) {
 	const binary = atob(b64.trim());
@@ -52467,9 +52549,9 @@ function base64ToUint8Array(b64) {
 }
 /**
 * Deletes all chunks for a specific uploadId using deterministic document IDs.
-* Takes 0 bytes of query payload and commits in ~100ms without memory exhaustion.
+* Bounded with a timeout so cleanup never stalls APK uploads.
 */
-async function purgeOldApkByUploadId(oldUploadId, maxChunks = 350) {
+async function purgeOldApkByUploadId(oldUploadId, maxChunks = 400) {
 	if (!oldUploadId) return;
 	try {
 		for (let i = 0; i < maxChunks; i += 400) {
@@ -52479,7 +52561,7 @@ async function purgeOldApkByUploadId(oldUploadId, maxChunks = 350) {
 				const chunkId = `apkc_${oldUploadId}_${String(idx).padStart(4, "0")}`;
 				batch.delete(Ye(db, "profileUpdates", chunkId));
 			}
-			await batch.commit();
+			await Promise.race([batch.commit(), new Promise((resolve) => setTimeout(resolve, 6e3))]);
 		}
 	} catch (err) {
 		console.warn("purgeOldApkByUploadId warning:", err);
@@ -52487,27 +52569,33 @@ async function purgeOldApkByUploadId(oldUploadId, maxChunks = 350) {
 }
 /**
 * Fast purge of the active APK record and its chunks.
-* Fast, atomic, and finishes in < 250ms with zero heavy chunk downloads.
+* Uses direct REST GET/DELETE so cleanup never blocks upload progress.
 */
-async function purgeAllApkChunksAndRecords() {
+async function startBackgroundApkPurge(authToken) {
 	let deletedCount = 0;
+	let oldId = "";
+	let count = 0;
 	try {
-		const latestRef = Ye(db, "apkUpdates", "latest");
-		const latestSnap = await getDoc(latestRef).catch(() => null);
-		if (latestSnap && latestSnap.exists()) {
-			const lData = latestSnap.data();
-			const oldId = lData.id;
+		const lData = await firestoreRestGetStringFields("apkUpdates", "latest", authToken);
+		if (lData && lData.id) {
+			oldId = lData.id;
 			const countMatch = (lData.downloadUrl || "").match(/[?&]c=(\d+)/);
-			const count = countMatch ? Math.max(10, Math.min(600, Number(countMatch[1]))) : 350;
-			if (oldId) {
-				await purgeOldApkByUploadId(oldId, count);
-				deletedCount = count;
-			}
-			await deleteDoc(latestRef).catch(() => {});
+			count = countMatch ? Math.max(10, Math.min(1200, Number(countMatch[1]))) : 400;
+			deletedCount = count;
+			await firestoreRestDeleteDoc("apkUpdates", "latest", authToken);
 		}
 	} catch (err) {
-		console.warn("purgeAllApkChunksAndRecords warning:", err);
+		console.warn("startBackgroundApkPurge warning:", err);
 	}
+	const done = oldId ? purgeOldApkByUploadId(oldId, count) : Promise.resolve();
+	return {
+		deletedCount,
+		done
+	};
+}
+async function purgeAllApkChunksAndRecords(authToken) {
+	const { deletedCount, done } = await startBackgroundApkPurge(authToken);
+	await done;
 	return deletedCount;
 }
 var dbInstance;
@@ -54377,22 +54465,24 @@ var firebaseDbService = {
 		const totalChunks = Math.ceil(file.size / APK_RAW_CHUNK_BYTES);
 		const now = /* @__PURE__ */ new Date();
 		const nowIso = now.toISOString();
+		const authToken = await auth.currentUser?.getIdToken().catch(() => null);
 		options.onProgress?.(3);
-		const deletedCount = await purgeAllApkChunksAndRecords();
-		options.onProgress?.(6);
-		const arrayBuffer = await file.arrayBuffer();
+		const [arrayBuffer, purgeHandle] = await Promise.all([file.arrayBuffer(), startBackgroundApkPurge(authToken)]);
+		const deletedCount = purgeHandle.deletedCount;
 		const fullBytes = new Uint8Array(arrayBuffer);
-		const BATCH_SIZE = 6;
+		options.onProgress?.(6);
+		const CONCURRENCY = 8;
+		let nextIdx = 0;
 		let uploadedChunks = 0;
-		for (let start = 0; start < totalChunks; start += BATCH_SIZE) {
-			const batch = writeBatch(db);
-			const end = Math.min(start + BATCH_SIZE, totalChunks);
-			for (let idx = start; idx < end; idx++) {
+		const uploadWorker = async () => {
+			while (true) {
+				const idx = nextIdx++;
+				if (idx >= totalChunks) return;
 				const byteStart = idx * APK_RAW_CHUNK_BYTES;
 				const byteEnd = Math.min(byteStart + APK_RAW_CHUNK_BYTES, fullBytes.length);
 				const base64Data = uint8ArrayToBase64(fullBytes.subarray(byteStart, byteEnd));
 				const chunkId = `apkc_${uploadId}_${String(idx).padStart(4, "0")}`;
-				batch.set(Ye(db, "profileUpdates", chunkId), {
+				await firestoreRestPatchStringFields("profileUpdates", chunkId, {
 					id: chunkId,
 					targetPhone: ADMIN_APK_UPDATE_PHONE,
 					senderPhone: APK_CHUNK_SENDER,
@@ -54402,23 +54492,23 @@ var firebaseDbService = {
 					note: safeFileName,
 					status: "accepted",
 					createdAt: nowIso
-				});
+				}, authToken);
+				uploadedChunks += 1;
+				const pct = Math.min(95, Math.max(7, Math.round(uploadedChunks / totalChunks * 89) + 6));
+				options.onProgress?.(pct);
 			}
-			await batch.commit();
-			uploadedChunks += end - start;
-			const pct = Math.min(95, Math.max(8, Math.round(uploadedChunks / totalChunks * 88) + 6));
-			options.onProgress?.(pct);
-		}
+		};
+		const workers = Array.from({ length: Math.min(CONCURRENCY, totalChunks) }, () => uploadWorker());
+		await Promise.all([...workers, purgeHandle.done]);
 		const downloadUrl = `https://tedevo-cloud.app/apk-cloud/${uploadId}/${encodeURIComponent(safeFileName)}?c=${totalChunks}`;
-		const autoVersion = (options.version || "").trim().slice(0, 30) || `${now.getDate().toString().padStart(2, "0")}.${(now.getMonth() + 1).toString().padStart(2, "0")}`;
-		await setDoc(Ye(db, "apkUpdates", "latest"), {
+		await firestoreRestPatchStringFields("apkUpdates", "latest", {
 			id: uploadId,
-			version: autoVersion,
+			version: (options.version || "").trim().slice(0, 30) || `${now.getDate().toString().padStart(2, "0")}.${(now.getMonth() + 1).toString().padStart(2, "0")}`,
 			message: "Nova versão do aplicativo TeDevo disponível na nuvem! Toque para baixar e atualizar.",
 			downloadUrl: downloadUrl.slice(0, 500),
 			publishedBy: ADMIN_APK_UPDATE_PHONE,
 			publishedAt: nowIso
-		});
+		}, authToken);
 		options.onProgress?.(100);
 		return {
 			downloadUrl,
@@ -54444,7 +54534,8 @@ var firebaseDbService = {
 			}
 		} catch {}
 		onProgress?.(5);
-		const snap = await getDocs(query(collection(db, "profileUpdates"), where("senderPhone", "==", APK_CHUNK_SENDER), limit(800)));
+		let snap = targetUploadId ? await getDocs(query(collection(db, "profileUpdates"), where("proposedName", "==", targetUploadId), limit(1200))) : await getDocs(query(collection(db, "profileUpdates"), where("senderPhone", "==", APK_CHUNK_SENDER), limit(1200)));
+		if (snap.empty && targetUploadId) snap = await getDocs(query(collection(db, "profileUpdates"), where("senderPhone", "==", APK_CHUNK_SENDER), limit(1200)));
 		if (snap.empty) throw new Error("Nenhum arquivo .apk encontrado na nuvem no momento.");
 		const byUpload = /* @__PURE__ */ new Map();
 		snap.forEach((d) => {
@@ -56258,15 +56349,44 @@ function Dashboard({ currentUser, users, debts, payments, profileUpdates = [], p
 	});
 }
 // src/components/DebtsView.tsx
-function DebtsView({ currentUser, users, debts, autoReminderConfig, onOpenAddDebt, onOpenPaymentForDebt, onConfirmDebt, onSendReminders, onOpenReminderSettings }) {
+function DebtsView({ currentUser, users, debts, autoReminderConfig, onOpenAddDebt, onOpenPaymentForDebt, onConfirmDebt, onSendReminders, onOpenReminderSettings, onQuickSettled }) {
 	const [filterStatus, setFilterStatus] = (0, import_react.useState)("all");
 	const [searchQuery, setSearchQuery] = (0, import_react.useState)("");
+	const [settlingDebtId, setSettlingDebtId] = (0, import_react.useState)(null);
 	const todayIso = getLocalTodayIso();
 	const autoEnabled = Boolean(autoReminderConfig?.enabled);
 	const [sendingBatch, setSendingBatch] = (0, import_react.useState)(false);
 	const [sendingDebtId, setSendingDebtId] = (0, import_react.useState)(null);
 	const [sentDebtIds, setSentDebtIds] = (0, import_react.useState)({});
 	const [reminderFeedback, setReminderFeedback] = (0, import_react.useState)(null);
+	const handleQuickMarkPaid = async (debt) => {
+		if (settlingDebtId) return;
+		const isIOwe = phonesMatch(debt.debtorPhone, currentUser.phone);
+		setSettlingDebtId(debt.id);
+		setReminderFeedback(null);
+		try {
+			await tedevoClient.addPayment({
+				debtId: debt.id,
+				payerPhone: isIOwe ? currentUser.phone : debt.debtorPhone,
+				receiverPhone: debt.creditorPhone,
+				amount: debt.amount,
+				note: isIOwe ? `Pago: ${debt.description}` : `Recebido/Pago: ${debt.description}`,
+				recordedByPhone: isIOwe ? void 0 : currentUser.phone
+			});
+			setReminderFeedback({
+				type: "success",
+				text: isIOwe ? `Conta "${debt.description}" marcada como paga (R$ ${formatBrl(debt.amount)})!` : `Recebimento de "${debt.description}" confirmado (R$ ${formatBrl(debt.amount)})!`
+			});
+			await onQuickSettled?.();
+		} catch (err) {
+			setReminderFeedback({
+				type: "error",
+				text: err?.message || "Erro ao dar baixa na dívida."
+			});
+		} finally {
+			setSettlingDebtId(null);
+		}
+	};
 	const getUserName = (phone) => {
 		const u = users.find((user) => phonesMatch(user.phone, phone));
 		return u ? `${u.name} (${phone})` : phone;
@@ -56610,11 +56730,32 @@ function DebtsView({ currentUser, users, debts, autoReminderConfig, onOpenAddDeb
 											className: "px-3 py-1.5 bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 rounded-xl text-xs font-semibold flex items-center gap-1",
 											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleX, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Recusar" })]
 										})] }),
-										debt.status === "confirmed" && isDebtor && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										debt.status === "confirmed" && isDebtor && debt.amount > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											disabled: settlingDebtId === debt.id,
 											onClick: () => onOpenPaymentForDebt(debt),
-											className: "px-3.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95",
+											className: "px-3.5 py-1.5 bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95",
 											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(DollarSign, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Pagar (Parcial / Total)" })]
-										}),
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											disabled: settlingDebtId === debt.id,
+											onClick: () => handleQuickMarkPaid(debt),
+											className: "px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95",
+											children: [settlingDebtId === debt.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-3.5 h-3.5 animate-spin" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: settlingDebtId === debt.id ? "Salvando..." : "Pago" })]
+										})] }),
+										isCreditor && debt.status !== "settled" && debt.status !== "rejected" && debt.amount > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											disabled: settlingDebtId === debt.id,
+											onClick: () => onOpenPaymentForDebt(debt),
+											className: "px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(DollarSign, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Receber" })]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											disabled: settlingDebtId === debt.id,
+											onClick: () => handleQuickMarkPaid(debt),
+											className: "px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95",
+											children: [settlingDebtId === debt.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-3.5 h-3.5 animate-spin" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: settlingDebtId === debt.id ? "Salvando..." : "Pago" })]
+										})] }),
 										canSendReminder && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 											type: "button",
 											disabled: sendingDebtId === debt.id,
@@ -61450,11 +61591,12 @@ function AddDebtModal({ currentUser, users, onClose, onSuccess, initialValues })
 }
 // src/components/PaymentModal.tsx
 function PaymentModal({ currentUser, users, selectedDebt, onClose, onSuccess }) {
+	const isCreditor = Boolean(selectedDebt && phonesMatch(selectedDebt.creditorPhone, currentUser.phone));
 	const otherUsers = users.filter((u) => !phonesMatch(u.phone, currentUser.phone));
 	const [debtId] = (0, import_react.useState)(selectedDebt ? selectedDebt.id : "");
 	const [selectedReceiverPhone, setSelectedReceiverPhone] = (0, import_react.useState)(otherUsers[0]?.phone || "");
 	const [amount, setAmount] = (0, import_react.useState)(() => numberToCurrencyInput(selectedDebt?.amount));
-	const [note, setNote] = (0, import_react.useState)(selectedDebt ? `Pagamento referente a: ${selectedDebt.description}` : "Pagamento parcial/total");
+	const [note, setNote] = (0, import_react.useState)(selectedDebt ? isCreditor ? `Recebimento referente a: ${selectedDebt.description}` : `Pagamento referente a: ${selectedDebt.description}` : "Pagamento parcial/total");
 	const [loading, setLoading] = (0, import_react.useState)(false);
 	const [error, setError] = (0, import_react.useState)("");
 	const [copiedPix, setCopiedPix] = (0, import_react.useState)(false);
@@ -61486,10 +61628,20 @@ function PaymentModal({ currentUser, users, selectedDebt, onClose, onSuccess }) 
 			setError("Informe um valor de pagamento válido.");
 			return;
 		}
+		let payerPhone = currentUser.phone;
 		let receiverPhone = "";
-		if (selectedDebt) receiverPhone = phonesMatch(selectedDebt.creditorPhone, currentUser.phone) ? selectedDebt.debtorPhone : selectedDebt.creditorPhone;
-		else receiverPhone = selectedReceiverPhone || otherUsers[0]?.phone || "";
-		if (!receiverPhone) {
+		let recordedByPhone = void 0;
+		if (selectedDebt) {
+			if (isCreditor) {
+				payerPhone = selectedDebt.debtorPhone;
+				receiverPhone = selectedDebt.creditorPhone;
+				recordedByPhone = currentUser.phone;
+			} else {
+				payerPhone = currentUser.phone;
+				receiverPhone = selectedDebt.creditorPhone;
+			}
+		} else receiverPhone = selectedReceiverPhone || otherUsers[0]?.phone || "";
+		if (!receiverPhone || !payerPhone) {
 			setError("Selecione a pessoa que vai receber este pagamento.");
 			return;
 		}
@@ -61498,10 +61650,11 @@ function PaymentModal({ currentUser, users, selectedDebt, onClose, onSuccess }) 
 		try {
 			await tedevoClient.addPayment({
 				debtId: debtId || void 0,
-				payerPhone: currentUser.phone,
+				payerPhone,
 				receiverPhone,
 				amount: numAmount,
-				note
+				note,
+				recordedByPhone
 			});
 			onSuccess();
 		} catch (err) {
@@ -61511,7 +61664,7 @@ function PaymentModal({ currentUser, users, selectedDebt, onClose, onSuccess }) 
 		}
 	};
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-		className: "fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm",
+		className: "fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm",
 		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 p-5 sm:p-8 relative",
 			children: [
@@ -61519,10 +61672,10 @@ function PaymentModal({ currentUser, users, selectedDebt, onClose, onSuccess }) 
 					className: "flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800 mb-6",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
 						className: "text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-5 h-5 text-teal-600" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Registrar Pagamento" })]
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-5 h-5 text-teal-600" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isCreditor ? "Registrar Recebimento" : "Registrar Pagamento" })]
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 						className: "text-xs text-slate-500 mt-0.5",
-						children: "Abatimento parcial ou quitação de débito."
+						children: isCreditor ? "Dar baixa parcial ou total no valor recebido." : "Abatimento parcial ou quitação de débito."
 					})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 						onClick: onClose,
 						className: "p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-500",
@@ -61551,10 +61704,14 @@ function PaymentModal({ currentUser, users, selectedDebt, onClose, onSuccess }) 
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "text-slate-500 mt-0.5 text-[11px]",
-							children: ["Credor: ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
-								className: "text-slate-700 dark:text-slate-200",
-								children: getUserName(selectedDebt.creditorPhone)
-							})]
+							children: [
+								isCreditor ? "Devedor:" : "Credor:",
+								" ",
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+									className: "text-slate-700 dark:text-slate-200",
+									children: getUserName(isCreditor ? selectedDebt.debtorPhone : selectedDebt.creditorPhone)
+								})
+							]
 						}),
 						phonesMatch(selectedDebt.debtorPhone, currentUser.phone) && pixToCopy && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "mt-3 pt-2.5 border-t border-slate-200/70 dark:border-slate-700/70 space-y-2.5",
@@ -61639,7 +61796,11 @@ function PaymentModal({ currentUser, users, selectedDebt, onClose, onSuccess }) 
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1",
-								children: ["Valor Pago (R$) ", selectedDebt && `(Máx: R$ ${formatBrl(selectedDebt.amount)})`]
+								children: [
+									isCreditor ? "Valor Recebido (R$)" : "Valor Pago (R$)",
+									" ",
+									selectedDebt && `(Máx: R$ ${formatBrl(selectedDebt.amount)})`
+								]
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "relative",
@@ -61691,7 +61852,7 @@ function PaymentModal({ currentUser, users, selectedDebt, onClose, onSuccess }) 
 								type: "submit",
 								disabled: loading,
 								className: "px-6 py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-semibold shadow-lg shadow-teal-600/20 active:scale-95 transition-all",
-								children: loading ? "Salvando..." : "Confirmar Pagamento"
+								children: loading ? "Salvando..." : isCreditor ? "Confirmar Recebimento" : "Confirmar Pagamento"
 							})]
 						})
 					]
@@ -63413,9 +63574,11 @@ function SettingsModal({ initialTab = "cloud", currentUser, users = [], apkUpdat
 	});
 }
 // src/components/TopicDetailModal.tsx
-function TopicDetailModal({ topic, onChangeTopic, currentUser, users, debts, onClose, onOpenPaymentForDebt, onOpenAddDebt }) {
+function TopicDetailModal({ topic, onChangeTopic, currentUser, users, debts, onClose, onOpenPaymentForDebt, onOpenAddDebt, onQuickSettled }) {
 	const [expandedMembers, setExpandedMembers] = (0, import_react.useState)({});
 	const [copiedPixPhone, setCopiedPixPhone] = (0, import_react.useState)(null);
+	const [settlingDebtId, setSettlingDebtId] = (0, import_react.useState)(null);
+	const [actionFeedback, setActionFeedback] = (0, import_react.useState)(null);
 	const toggleMember = (phone) => {
 		setExpandedMembers((prev) => ({
 			...prev,
@@ -63426,6 +63589,34 @@ function TopicDetailModal({ topic, onChangeTopic, currentUser, users, debts, onC
 		if (await copyToClipboard(pixKey)) {
 			setCopiedPixPhone(phone);
 			setTimeout(() => setCopiedPixPhone(null), 2e3);
+		}
+	};
+	const handleQuickMarkPaid = async (debt) => {
+		if (settlingDebtId) return;
+		const isIOwe = phonesMatch(debt.debtorPhone, currentUser.phone);
+		setSettlingDebtId(debt.id);
+		setActionFeedback(null);
+		try {
+			await tedevoClient.addPayment({
+				debtId: debt.id,
+				payerPhone: isIOwe ? currentUser.phone : debt.debtorPhone,
+				receiverPhone: isIOwe ? debt.creditorPhone : debt.creditorPhone,
+				amount: debt.amount,
+				note: isIOwe ? `Pago: ${debt.description}` : `Recebido/Pago: ${debt.description}`,
+				recordedByPhone: isIOwe ? void 0 : currentUser.phone
+			});
+			setActionFeedback({
+				ok: true,
+				text: isIOwe ? `Conta "${debt.description}" marcada como paga (R$ ${formatBrl(debt.amount)})!` : `Recebimento de "${debt.description}" confirmado (R$ ${formatBrl(debt.amount)})!`
+			});
+			await onQuickSettled?.();
+		} catch (err) {
+			setActionFeedback({
+				ok: false,
+				text: err?.message || "Não foi possível dar baixa nesta conta."
+			});
+		} finally {
+			setSettlingDebtId(null);
 		}
 	};
 	const getMemberInfo = (phone) => {
@@ -63613,6 +63804,15 @@ function TopicDetailModal({ topic, onChangeTopic, currentUser, users, debts, onC
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 overscroll-contain",
 					children: [
+						actionFeedback && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: `px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 border ${actionFeedback.ok ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800" : "bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800"}`,
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: actionFeedback.text }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => setActionFeedback(null),
+								className: "p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 shrink-0",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "w-3.5 h-3.5" })
+							})]
+						}),
 						topic === "owe" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_jsx_runtime.Fragment, { children: oweGroups.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "text-center py-10 space-y-3",
 							children: [
@@ -63684,50 +63884,67 @@ function TopicDetailModal({ topic, onChangeTopic, currentUser, users, debts, onC
 										})]
 									})]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "mt-3 pl-13 space-y-2",
-									children: group.debts.map((debt) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex items-center justify-between gap-3 py-2 border-t border-slate-100 dark:border-slate-800/80",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "min-w-0",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-												className: "text-xs font-semibold text-slate-800 dark:text-slate-200 truncate",
-												children: debt.description
+									className: "mt-3 pl-3 sm:pl-4 ml-2 sm:ml-4 border-l-2 border-red-100 dark:border-red-900/50 space-y-2",
+									children: group.debts.map((debt) => {
+										const isBusy = settlingDebtId === debt.id;
+										return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 py-2.5 border-t border-slate-100 dark:border-slate-800/80",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "min-w-0",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "flex items-center justify-between gap-2",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+														className: "text-xs font-semibold text-slate-800 dark:text-slate-200 truncate",
+														children: debt.description
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "sm:hidden text-xs font-bold text-red-600 dark:text-red-400 tabular-nums shrink-0",
+														children: formatMoney(debt.amount)
+													})]
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5",
+													children: [
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: debt.category }),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															"aria-hidden": "true",
+															children: "·"
+														}),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: debt.dueDate ? `Vence ${debt.dueDate}` : debt.date }),
+														debt.installmentNumber && debt.totalInstallments && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															"aria-hidden": "true",
+															children: "·"
+														}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+															"Parcela ",
+															debt.installmentNumber,
+															"/",
+															debt.totalInstallments
+														] })] })
+													]
+												})]
 											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-												className: "flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5",
+												className: "flex items-center justify-end gap-2 shrink-0",
 												children: [
-													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: debt.category }),
 													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-														"aria-hidden": "true",
-														children: "·"
+														className: "hidden sm:inline text-xs font-bold text-red-600 dark:text-red-400 tabular-nums",
+														children: formatMoney(debt.amount)
 													}),
-													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: debt.dueDate ? `Vence ${debt.dueDate}` : debt.date }),
-													debt.installmentNumber && debt.totalInstallments && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-														"aria-hidden": "true",
-														children: "·"
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-														"Parcela ",
-														debt.installmentNumber,
-														"/",
-														debt.totalInstallments
-													] })] })
+													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+														type: "button",
+														disabled: isBusy,
+														onClick: () => onOpenPaymentForDebt(debt),
+														className: "min-h-[34px] px-3 py-1.5 bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center gap-1 shadow-xs active:scale-95",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(DollarSign, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Pagar" })]
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+														type: "button",
+														disabled: isBusy,
+														onClick: () => handleQuickMarkPaid(debt),
+														className: "min-h-[34px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center gap-1 shadow-xs active:scale-95",
+														children: [isBusy ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-3.5 h-3.5 animate-spin" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isBusy ? "Salvando..." : "Pago" })]
+													})
 												]
 											})]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "flex items-center gap-2.5 shrink-0",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "text-xs font-bold text-red-600 dark:text-red-400 tabular-nums",
-												children: formatMoney(debt.amount)
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-												type: "button",
-												onClick: () => {
-													onClose();
-													onOpenPaymentForDebt(debt);
-												},
-												className: "min-h-[36px] px-3 py-1.5 bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap",
-												children: "Pagar"
-											})]
-										})]
-									}, debt.id))
+										}, debt.id);
+									})
 								})]
 							}, group.phone))
 						}) }),
@@ -63797,39 +64014,67 @@ function TopicDetailModal({ topic, onChangeTopic, currentUser, users, debts, onC
 										})
 									})]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "mt-3 pl-13 space-y-2",
-									children: group.debts.map((debt) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex items-center justify-between gap-3 py-2 border-t border-slate-100 dark:border-slate-800/80",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "min-w-0",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-												className: "text-xs font-semibold text-slate-800 dark:text-slate-200 truncate",
-												children: debt.description
+									className: "mt-3 pl-3 sm:pl-4 ml-2 sm:ml-4 border-l-2 border-emerald-100 dark:border-emerald-900/50 space-y-2",
+									children: group.debts.map((debt) => {
+										const isBusy = settlingDebtId === debt.id;
+										return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 py-2.5 border-t border-slate-100 dark:border-slate-800/80",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "min-w-0",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "flex items-center justify-between gap-2",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+														className: "text-xs font-semibold text-slate-800 dark:text-slate-200 truncate",
+														children: debt.description
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "sm:hidden text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0",
+														children: formatMoney(debt.amount)
+													})]
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5",
+													children: [
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: debt.category }),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															"aria-hidden": "true",
+															children: "·"
+														}),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: debt.dueDate ? `Vence ${debt.dueDate}` : debt.date }),
+														debt.installmentNumber && debt.totalInstallments && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															"aria-hidden": "true",
+															children: "·"
+														}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+															"Parcela ",
+															debt.installmentNumber,
+															"/",
+															debt.totalInstallments
+														] })] })
+													]
+												})]
 											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-												className: "flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5",
+												className: "flex items-center justify-end gap-2 shrink-0",
 												children: [
-													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: debt.category }),
 													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-														"aria-hidden": "true",
-														children: "·"
+														className: "hidden sm:inline text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums",
+														children: formatMoney(debt.amount)
 													}),
-													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: debt.dueDate ? `Vence ${debt.dueDate}` : debt.date }),
-													debt.installmentNumber && debt.totalInstallments && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-														"aria-hidden": "true",
-														children: "·"
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-														"Parcela ",
-														debt.installmentNumber,
-														"/",
-														debt.totalInstallments
-													] })] })
+													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+														type: "button",
+														disabled: isBusy,
+														onClick: () => onOpenPaymentForDebt(debt),
+														className: "min-h-[34px] px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center gap-1 shadow-xs active:scale-95",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(DollarSign, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Receber" })]
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+														type: "button",
+														disabled: isBusy,
+														onClick: () => handleQuickMarkPaid(debt),
+														className: "min-h-[34px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center gap-1 shadow-xs active:scale-95",
+														children: [isBusy ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-3.5 h-3.5 animate-spin" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isBusy ? "Salvando..." : "Pago" })]
+													})
 												]
 											})]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0",
-											children: formatMoney(debt.amount)
-										})]
-									}, debt.id))
+										}, debt.id);
+									})
 								})]
 							}, group.phone))
 						}) }),
@@ -63899,16 +64144,23 @@ function TopicDetailModal({ topic, onChangeTopic, currentUser, users, debts, onC
 											})]
 										})]
 									}), hasDebts && isExpanded && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: "mt-2 pl-13 space-y-2",
+										className: "mt-2 pl-3 sm:pl-4 ml-2 sm:ml-4 border-l-2 border-slate-200 dark:border-slate-700 space-y-2",
 										children: member.debts.map((debt) => {
 											const iOwe = phonesMatch(debt.debtorPhone, currentUser.phone);
+											const isBusy = settlingDebtId === debt.id;
 											return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-												className: "flex items-center justify-between gap-3 py-2 border-t border-slate-100 dark:border-slate-800/80",
+												className: "flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 py-2.5 border-t border-slate-100 dark:border-slate-800/80",
 												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 													className: "min-w-0",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-														className: "text-xs font-semibold text-slate-800 dark:text-slate-200 truncate",
-														children: debt.description
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+														className: "flex items-center justify-between gap-2",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+															className: "text-xs font-semibold text-slate-800 dark:text-slate-200 truncate",
+															children: debt.description
+														}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															className: `sm:hidden text-xs font-bold tabular-nums shrink-0 ${iOwe ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"}`,
+															children: iOwe ? `- ${formatMoney(debt.amount)}` : `+ ${formatMoney(debt.amount)}`
+														})]
 													}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 														className: "flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5",
 														children: [
@@ -63920,9 +64172,28 @@ function TopicDetailModal({ topic, onChangeTopic, currentUser, users, debts, onC
 															/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: debt.dueDate ? `Vence ${debt.dueDate}` : debt.date })
 														]
 													})]
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: `text-xs font-bold tabular-nums shrink-0 ${iOwe ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"}`,
-													children: iOwe ? `- ${formatMoney(debt.amount)}` : `+ ${formatMoney(debt.amount)}`
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "flex items-center justify-end gap-2 shrink-0",
+													children: [
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															className: `hidden sm:inline text-xs font-bold tabular-nums shrink-0 ${iOwe ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"}`,
+															children: iOwe ? `- ${formatMoney(debt.amount)}` : `+ ${formatMoney(debt.amount)}`
+														}),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+															type: "button",
+															disabled: isBusy,
+															onClick: () => onOpenPaymentForDebt(debt),
+															className: `min-h-[34px] px-3 py-1.5 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center gap-1 shadow-xs active:scale-95 ${iOwe ? "bg-teal-600 hover:bg-teal-700" : "bg-blue-600 hover:bg-blue-700"}`,
+															children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(DollarSign, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: iOwe ? "Pagar" : "Receber" })]
+														}),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+															type: "button",
+															disabled: isBusy,
+															onClick: () => handleQuickMarkPaid(debt),
+															className: "min-h-[34px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center gap-1 shadow-xs active:scale-95",
+															children: [isBusy ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-3.5 h-3.5 animate-spin" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isBusy ? "Salvando..." : "Pago" })]
+														})
+													]
 												})]
 											}, debt.id);
 										})
@@ -64020,7 +64291,6 @@ function PushBannerToast({ banners, onDismiss, onOpenNotification }) {
 }
 // src/components/BackgroundUploadWidget.tsx
 var BackgroundUploadWidget = ({ isUploading, status, progress, fileName, message, minimized, onToggleMinimize, onClose }) => {
-	if (status === "idle") return null;
 	(0, import_react.useEffect)(() => {
 		if (status === "success") {
 			const timer = setTimeout(() => {
@@ -64029,12 +64299,13 @@ var BackgroundUploadWidget = ({ isUploading, status, progress, fileName, message
 			return () => clearTimeout(timer);
 		}
 	}, [status, onClose]);
+	if (status === "idle") return null;
 	const cleanFileName = fileName || "TeDevo.apk";
 	const clampedProgress = Math.max(0, Math.min(100, Math.round(progress)));
 	if (minimized) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", {
 		"aria-label": "Progresso de upload em segundo plano minimizado",
 		onClick: onToggleMinimize,
-		className: "fixed bottom-4 right-4 z-50 flex items-center gap-2.5 px-3.5 py-2 rounded-full shadow-2xl cursor-pointer transition-all duration-200 transform hover:scale-105 active:scale-95 bg-slate-900/95 text-white border border-blue-500/40 backdrop-blur-md",
+		className: "fixed top-[calc(4.5rem+env(safe-area-inset-top,0px))] right-3 sm:top-20 sm:right-4 z-[70] flex items-center gap-2.5 px-3.5 py-2 rounded-full shadow-2xl cursor-pointer transition-all duration-200 transform hover:scale-105 active:scale-95 bg-slate-900/95 text-white border border-blue-500/40 backdrop-blur-md",
 		children: [
 			status === "uploading" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "flex items-center gap-2",
@@ -64072,7 +64343,7 @@ var BackgroundUploadWidget = ({ isUploading, status, progress, fileName, message
 	});
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", {
 		"aria-label": "Painel de upload de APK em segundo plano",
-		className: "fixed bottom-4 right-4 left-4 sm:left-auto sm:w-96 z-50 rounded-2xl shadow-2xl transition-all duration-300 border bg-slate-900/95 backdrop-blur-xl border-slate-700/80 text-white p-4",
+		className: "fixed top-[calc(4.5rem+env(safe-area-inset-top,0px))] right-3 left-3 sm:left-auto sm:top-20 sm:right-4 sm:w-96 z-[70] rounded-2xl shadow-2xl transition-all duration-300 border bg-slate-900/95 backdrop-blur-xl border-slate-700/80 text-white p-4",
 		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800",
 			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -64942,7 +65213,8 @@ function App() {
 					},
 					onConfirmDebt: handleConfirmDebt,
 					onSendReminders: handleSendDebtReminders,
-					onOpenReminderSettings: () => openSettings("reminders")
+					onOpenReminderSettings: () => openSettings("reminders"),
+					onQuickSettled: fetchData
 				}),
 				activeTab === "calendar" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CalendarView, {
 					currentUser,
@@ -65059,7 +65331,8 @@ function App() {
 				onOpenAddDebt: () => {
 					setInitialDebtValues(void 0);
 					setShowAddDebt(true);
-				}
+				},
+				onQuickSettled: fetchData
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BackgroundUploadWidget, {
 				isUploading: backgroundUploadingApk,
