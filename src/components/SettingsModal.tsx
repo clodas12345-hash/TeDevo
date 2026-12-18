@@ -920,10 +920,8 @@ export function SettingsModal({
                             style={{ width: `${uploadProgress}%` }}
                           />
                         </div>
-                        <p className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 text-right">
-                          {uploadStage === 'notifying'
-                            ? 'Limpando arquivo antigo e enviando notificação automática...'
-                            : `${uploadProgress}% concluído — não feche esta tela até concluir`}
+                        <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 text-right">
+                          {uploadProgress}% concluído • Você pode fechar esta tela e navegar pelo app
                         </p>
                       </div>
                     )}

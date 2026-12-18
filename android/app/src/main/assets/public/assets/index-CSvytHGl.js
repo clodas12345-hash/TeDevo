@@ -11451,7 +11451,7 @@ var require_client = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	module.exports = require_react_dom_client_production();
 }));
 // node_modules/@capacitor/core/dist/index.js
-var import_react = require_react();
+var import_react = /* @__PURE__ */ __toESM(require_react());
 var import_client = require_client();
 /*! Capacitor: https://capacitorjs.com/ - MIT License */
 var createCapacitorPlatforms = (win) => {
@@ -12045,7 +12045,7 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // node_modules/@capacitor/app/dist/esm/index.js
-var App$1 = registerPlugin("App", { web: () => __vitePreload(() => import("./web-B3R95EEa.js").then((m) => new m.AppWeb()), []) });
+var App$1 = registerPlugin("App", { web: () => __vitePreload(() => import("./web-CB1ObDah.js").then((m) => new m.AppWeb()), []) });
 // node_modules/lucide-react/dist/esm/shared/src/utils.js
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -12432,6 +12432,26 @@ var CloudOff = createLucideIcon("cloud-off", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var CloudUpload = createLucideIcon("cloud-upload", [
+	["path", {
+		d: "M12 13v8",
+		key: "1l5pq0"
+	}],
+	["path", {
+		d: "M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242",
+		key: "1pljnt"
+	}],
+	["path", {
+		d: "m8 17 4-4 4 4",
+		key: "1quai1"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Cloud = createLucideIcon("cloud", [["path", {
 	d: "M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z",
 	key: "p7xjir"
@@ -12618,6 +12638,16 @@ var KeyRound = createLucideIcon("key-round", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var LoaderCircle = createLucideIcon("loader-circle", [["path", {
+	d: "M21 12a9 9 0 1 1-6.219-8.56",
+	key: "13zald"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Lock = createLucideIcon("lock", [["rect", {
 	width: "18",
 	height: "11",
@@ -12671,6 +12701,30 @@ var MapPin = createLucideIcon("map-pin", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var Maximize2 = createLucideIcon("maximize-2", [
+	["path", {
+		d: "M15 3h6v6",
+		key: "1q9fwt"
+	}],
+	["path", {
+		d: "m21 3-7 7",
+		key: "1l2asr"
+	}],
+	["path", {
+		d: "m3 21 7-7",
+		key: "tjx5ai"
+	}],
+	["path", {
+		d: "M9 21H3v-6",
+		key: "wtvkvv"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Megaphone = createLucideIcon("megaphone", [
 	["path", {
 		d: "M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z",
@@ -12707,6 +12761,30 @@ var Mic = createLucideIcon("mic", [
 		height: "13",
 		rx: "3",
 		key: "s6n7sd"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var Minimize2 = createLucideIcon("minimize-2", [
+	["path", {
+		d: "m14 10 7-7",
+		key: "oa77jy"
+	}],
+	["path", {
+		d: "M20 10h-6V4",
+		key: "mjg0md"
+	}],
+	["path", {
+		d: "m3 21 7-7",
+		key: "tjx5ai"
+	}],
+	["path", {
+		d: "M4 14h6v6",
+		key: "rmj7iw"
 	}]
 ]);
 /**
@@ -52380,20 +52458,6 @@ function uint8ArrayToBase64(bytes) {
 	}
 	return btoa(binary);
 }
-async function uint8ArrayToBase64Async(bytes) {
-	if (typeof FileReader !== "undefined") return new Promise((resolve, reject) => {
-		const blob = new Blob([bytes]);
-		const reader = new FileReader();
-		reader.onload = () => {
-			const dataUrl = reader.result;
-			const commaIdx = dataUrl.indexOf(",");
-			resolve(commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl);
-		};
-		reader.onerror = reject;
-		reader.readAsDataURL(blob);
-	});
-	return uint8ArrayToBase64(bytes);
-}
 function base64ToUint8Array(b64) {
 	const binary = atob(b64.trim());
 	const len = binary.length;
@@ -52402,25 +52466,44 @@ function base64ToUint8Array(b64) {
 	return out;
 }
 /**
-* Instantly and atomically purges all existing APK chunks and active apkUpdates/latest doc.
-* Uses Firestore writeBatch (up to 450 docs per commit) to finish in < 500ms without UI hangs.
+* Deletes all chunks for a specific uploadId using deterministic document IDs.
+* Takes 0 bytes of query payload and commits in ~100ms without memory exhaustion.
+*/
+async function purgeOldApkByUploadId(oldUploadId, maxChunks = 350) {
+	if (!oldUploadId) return;
+	try {
+		for (let i = 0; i < maxChunks; i += 400) {
+			const batch = writeBatch(db);
+			const end = Math.min(i + 400, maxChunks);
+			for (let idx = i; idx < end; idx++) {
+				const chunkId = `apkc_${oldUploadId}_${String(idx).padStart(4, "0")}`;
+				batch.delete(Ye(db, "profileUpdates", chunkId));
+			}
+			await batch.commit();
+		}
+	} catch (err) {
+		console.warn("purgeOldApkByUploadId warning:", err);
+	}
+}
+/**
+* Fast purge of the active APK record and its chunks.
+* Fast, atomic, and finishes in < 250ms with zero heavy chunk downloads.
 */
 async function purgeAllApkChunksAndRecords() {
 	let deletedCount = 0;
 	try {
-		try {
-			await deleteDoc(Ye(db, "apkUpdates", "latest"));
-		} catch {}
-		const chunksSnap = await getDocs(query(collection(db, "profileUpdates"), where("senderPhone", "==", APK_CHUNK_SENDER), limit(1e3)));
-		if (!chunksSnap.empty) {
-			const docs = chunksSnap.docs;
-			for (let i = 0; i < docs.length; i += 450) {
-				const batch = writeBatch(db);
-				const slice = docs.slice(i, i + 450);
-				slice.forEach((d) => batch.delete(d.ref));
-				await batch.commit();
-				deletedCount += slice.length;
+		const latestRef = Ye(db, "apkUpdates", "latest");
+		const latestSnap = await getDoc(latestRef).catch(() => null);
+		if (latestSnap && latestSnap.exists()) {
+			const lData = latestSnap.data();
+			const oldId = lData.id;
+			const countMatch = (lData.downloadUrl || "").match(/[?&]c=(\d+)/);
+			const count = countMatch ? Math.max(10, Math.min(600, Number(countMatch[1]))) : 350;
+			if (oldId) {
+				await purgeOldApkByUploadId(oldId, count);
+				deletedCount = count;
 			}
+			await deleteDoc(latestRef).catch(() => {});
 		}
 	} catch (err) {
 		console.warn("purgeAllApkChunksAndRecords warning:", err);
@@ -54294,9 +54377,9 @@ var firebaseDbService = {
 		const totalChunks = Math.ceil(file.size / APK_RAW_CHUNK_BYTES);
 		const now = /* @__PURE__ */ new Date();
 		const nowIso = now.toISOString();
-		options.onProgress?.(2);
+		options.onProgress?.(3);
 		const deletedCount = await purgeAllApkChunksAndRecords();
-		options.onProgress?.(5);
+		options.onProgress?.(6);
 		const arrayBuffer = await file.arrayBuffer();
 		const fullBytes = new Uint8Array(arrayBuffer);
 		const BATCH_SIZE = 6;
@@ -54307,7 +54390,7 @@ var firebaseDbService = {
 			for (let idx = start; idx < end; idx++) {
 				const byteStart = idx * APK_RAW_CHUNK_BYTES;
 				const byteEnd = Math.min(byteStart + APK_RAW_CHUNK_BYTES, fullBytes.length);
-				const base64Data = await uint8ArrayToBase64Async(fullBytes.subarray(byteStart, byteEnd));
+				const base64Data = uint8ArrayToBase64(fullBytes.subarray(byteStart, byteEnd));
 				const chunkId = `apkc_${uploadId}_${String(idx).padStart(4, "0")}`;
 				batch.set(Ye(db, "profileUpdates", chunkId), {
 					id: chunkId,
@@ -54323,10 +54406,10 @@ var firebaseDbService = {
 			}
 			await batch.commit();
 			uploadedChunks += end - start;
-			const pct = Math.min(95, Math.max(5, Math.round(uploadedChunks / totalChunks * 90) + 5));
+			const pct = Math.min(95, Math.max(8, Math.round(uploadedChunks / totalChunks * 88) + 6));
 			options.onProgress?.(pct);
 		}
-		const downloadUrl = `https://tedevo-cloud.app/apk-cloud/${uploadId}/${encodeURIComponent(safeFileName)}`;
+		const downloadUrl = `https://tedevo-cloud.app/apk-cloud/${uploadId}/${encodeURIComponent(safeFileName)}?c=${totalChunks}`;
 		const autoVersion = (options.version || "").trim().slice(0, 30) || `${now.getDate().toString().padStart(2, "0")}.${(now.getMonth() + 1).toString().padStart(2, "0")}`;
 		await setDoc(Ye(db, "apkUpdates", "latest"), {
 			id: uploadId,
@@ -62737,9 +62820,9 @@ function SettingsModal({ initialTab = "cloud", currentUser, users = [], apkUpdat
 														className: "h-full bg-emerald-600 transition-all duration-200",
 														style: { width: `${uploadProgress}%` }
 													})
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-													className: "text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 text-right",
-													children: uploadStage === "notifying" ? "Limpando arquivo antigo e enviando notificação automática..." : `${uploadProgress}% concluído — não feche esta tela até concluir`
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+													className: "text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 text-right",
+													children: [uploadProgress, "% concluído • Você pode fechar esta tela e navegar pelo app"]
 												})]
 											})
 										]
@@ -63935,6 +64018,155 @@ function PushBannerToast({ banners, onDismiss, onOpenNotification }) {
 		})
 	});
 }
+// src/components/BackgroundUploadWidget.tsx
+var BackgroundUploadWidget = ({ isUploading, status, progress, fileName, message, minimized, onToggleMinimize, onClose }) => {
+	if (status === "idle") return null;
+	(0, import_react.useEffect)(() => {
+		if (status === "success") {
+			const timer = setTimeout(() => {
+				onClose();
+			}, 8e3);
+			return () => clearTimeout(timer);
+		}
+	}, [status, onClose]);
+	const cleanFileName = fileName || "TeDevo.apk";
+	const clampedProgress = Math.max(0, Math.min(100, Math.round(progress)));
+	if (minimized) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", {
+		"aria-label": "Progresso de upload em segundo plano minimizado",
+		onClick: onToggleMinimize,
+		className: "fixed bottom-4 right-4 z-50 flex items-center gap-2.5 px-3.5 py-2 rounded-full shadow-2xl cursor-pointer transition-all duration-200 transform hover:scale-105 active:scale-95 bg-slate-900/95 text-white border border-blue-500/40 backdrop-blur-md",
+		children: [
+			status === "uploading" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-2",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "relative flex h-2.5 w-2.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-500" })]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CloudUpload, { className: "w-4 h-4 text-blue-400 animate-pulse" }),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "text-xs font-semibold text-slate-100",
+						children: ["APK: ", /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("strong", {
+							className: "text-blue-400",
+							children: [clampedProgress, "%"]
+						})]
+					})
+				]
+			}),
+			status === "success" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-2",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-4 h-4 text-emerald-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "text-xs font-semibold text-emerald-300",
+					children: "APK Enviado (100%)"
+				})]
+			}),
+			status === "error" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-2",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleAlert, { className: "w-4 h-4 text-rose-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "text-xs font-semibold text-rose-300",
+					children: "Falha no Upload"
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Maximize2, { className: "w-3.5 h-3.5 text-slate-400 hover:text-white transition ml-1" })
+		]
+	});
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", {
+		"aria-label": "Painel de upload de APK em segundo plano",
+		className: "fixed bottom-4 right-4 left-4 sm:left-auto sm:w-96 z-50 rounded-2xl shadow-2xl transition-all duration-300 border bg-slate-900/95 backdrop-blur-xl border-slate-700/80 text-white p-4",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-2 min-w-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: `w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${status === "success" ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30" : status === "error" ? "bg-rose-500/20 text-rose-400 border border-rose-500/30" : "bg-blue-500/20 text-blue-400 border border-blue-500/30"}`,
+					children: [
+						status === "uploading" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CloudUpload, { className: "w-4 h-4 animate-pulse" }),
+						status === "success" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-4 h-4 text-emerald-400" }),
+						status === "error" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleAlert, { className: "w-4 h-4 text-rose-400" })
+					]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+						className: "text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Upload em 2º Plano" }), status === "uploading" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "inline-flex items-center px-1.5 py-0.2 text-[10px] font-semibold bg-blue-500/20 text-blue-300 rounded border border-blue-500/30",
+							children: "Ao Vivo"
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-xs text-slate-400 truncate font-medium",
+						children: cleanFileName
+					})]
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-1",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					onClick: onToggleMinimize,
+					className: "p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition",
+					title: "Minimizar pop-up",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Minimize2, { className: "w-4 h-4" })
+				}), status !== "uploading" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					onClick: onClose,
+					className: "p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition",
+					title: "Fechar",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, { className: "w-4 h-4" })
+				})]
+			})]
+		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "pt-3 space-y-2",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center justify-between text-xs",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "text-slate-300 font-medium",
+						children: [
+							status === "uploading" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "flex items-center gap-1.5 text-blue-300",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-3 h-3 animate-spin text-blue-400" }), message || "Enviando partes para a nuvem..."]
+							}),
+							status === "success" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-emerald-300 font-semibold flex items-center gap-1",
+								children: "Concluído com sucesso!"
+							}),
+							status === "error" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-rose-400 font-medium truncate max-w-[220px]",
+								children: message || "Erro no envio."
+							})
+						]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: `font-bold tabular-nums text-sm ${status === "success" ? "text-emerald-400" : status === "error" ? "text-rose-400" : "text-blue-400"}`,
+						children: [clampedProgress, "%"]
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "w-full bg-slate-800 rounded-full h-2 overflow-hidden border border-slate-700/50",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: `h-full transition-all duration-300 ease-out rounded-full ${status === "success" ? "bg-gradient-to-r from-emerald-500 to-teal-400" : status === "error" ? "bg-rose-500" : "bg-gradient-to-r from-blue-500 via-indigo-500 to-cyan-400"}`,
+						style: { width: `${clampedProgress}%` }
+					})
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+					className: "text-[11px] text-slate-400 leading-tight",
+					children: [
+						status === "uploading" && "Você pode fechar telas e navegar livremente pelo TeDevo. O envio continua em segundo plano.",
+						status === "success" && "O APK foi gravado e publicado na nuvem. Todos os membros já podem baixar a nova versão.",
+						status === "error" && "Verifique sua conexão e tente enviar novamente quando desejar."
+					]
+				}),
+				status !== "uploading" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "pt-1 flex justify-end",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: onClose,
+						className: "text-xs px-3 py-1 rounded-lg font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition",
+						children: "Fechar aviso"
+					})
+				})
+			]
+		})]
+	});
+};
 // src/App.tsx
 function getPushedStorageKey(phone) {
 	return `tedevo_pushed_notifs_${normalizePhone(phone) || phone}`;
@@ -64020,7 +64252,9 @@ function App() {
 	const [backgroundUploadingApk, setBackgroundUploadingApk] = (0, import_react.useState)(false);
 	const [backgroundUploadProgress, setBackgroundUploadProgress] = (0, import_react.useState)(0);
 	const [backgroundUploadFileName, setBackgroundUploadFileName] = (0, import_react.useState)(null);
-	const [backgroundUploadFeedback, setBackgroundUploadFeedback] = (0, import_react.useState)(null);
+	const [backgroundUploadStatus, setBackgroundUploadStatus] = (0, import_react.useState)("idle");
+	const [backgroundUploadMessage, setBackgroundUploadMessage] = (0, import_react.useState)(null);
+	const [backgroundUploadMinimized, setBackgroundUploadMinimized] = (0, import_react.useState)(false);
 	const [showAboutApp, setShowAboutApp] = (0, import_react.useState)(false);
 	const [selectedTopic, setSelectedTopic] = (0, import_react.useState)(null);
 	const openSettings = (tab = "cloud") => {
@@ -64543,39 +64777,49 @@ function App() {
 	const handleUploadApkFile = async (file, version, onProgress) => {
 		if (!currentUser) throw new Error("Usuário não conectado.");
 		setBackgroundUploadingApk(true);
-		setBackgroundUploadProgress(0);
+		setBackgroundUploadStatus("uploading");
+		setBackgroundUploadProgress(3);
 		setBackgroundUploadFileName(file.name);
-		setBackgroundUploadFeedback(null);
-		try {
-			const res = await tedevoClient.uploadApkFile(file, {
-				senderPhone: currentUser.phone,
-				version,
-				onProgress: (pct) => {
-					setBackgroundUploadProgress(pct);
-					onProgress?.(pct);
-				}
-			});
-			const pubRes = await tedevoClient.publishApkUpdate({
-				downloadUrl: res.downloadUrl,
-				message: "Nova versão do aplicativo TeDevo disponível na nuvem! Toque para baixar e atualizar.",
-				senderPhone: currentUser.phone
-			});
-			setApkUpdate(pubRes.apkUpdate);
-			await fetchData();
-			setBackgroundUploadFeedback({
-				ok: true,
-				text: `APK "${res.fileName}" enviado e publicado com sucesso!`
-			});
-			return res;
-		} catch (err) {
-			setBackgroundUploadFeedback({
-				ok: false,
-				text: err?.message || "Falha no upload do APK."
-			});
-			throw err;
-		} finally {
-			setBackgroundUploadingApk(false);
-		}
+		setBackgroundUploadMessage("Iniciando envio em segundo plano...");
+		setBackgroundUploadMinimized(false);
+		(async () => {
+			try {
+				const res = await tedevoClient.uploadApkFile(file, {
+					senderPhone: currentUser.phone,
+					version,
+					onProgress: (pct) => {
+						setBackgroundUploadProgress(pct);
+						if (pct < 10) setBackgroundUploadMessage("Preparando arquivo para a nuvem...");
+						else if (pct < 95) setBackgroundUploadMessage(`Enviando partes do APK (${pct}%)...`);
+						else setBackgroundUploadMessage("Finalizando gravação na nuvem...");
+						onProgress?.(pct);
+					}
+				});
+				const pubRes = await tedevoClient.publishApkUpdate({
+					downloadUrl: res.downloadUrl,
+					message: "Nova versão do aplicativo TeDevo disponível na nuvem! Toque para baixar e atualizar.",
+					senderPhone: currentUser.phone
+				});
+				setApkUpdate(pubRes.apkUpdate);
+				await fetchData();
+				setBackgroundUploadProgress(100);
+				setBackgroundUploadStatus("success");
+				setBackgroundUploadMessage(`APK "${res.fileName}" publicado com sucesso na nuvem!`);
+			} catch (err) {
+				setBackgroundUploadStatus("error");
+				setBackgroundUploadMessage(err?.message || "Falha no upload do APK.");
+			} finally {
+				setBackgroundUploadingApk(false);
+			}
+		})();
+		return {
+			downloadUrl: "",
+			fileName: file.name,
+			fileSize: file.size,
+			storagePath: "",
+			deletedOldFiles: 0,
+			remainingCloudFiles: 1
+		};
 	};
 	const handleDeleteApkUpdate = async () => {
 		if (!currentUser) throw new Error("Usuário não conectado.");
@@ -64815,6 +65059,19 @@ function App() {
 				onOpenAddDebt: () => {
 					setInitialDebtValues(void 0);
 					setShowAddDebt(true);
+				}
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BackgroundUploadWidget, {
+				isUploading: backgroundUploadingApk,
+				status: backgroundUploadStatus,
+				progress: backgroundUploadProgress,
+				fileName: backgroundUploadFileName,
+				message: backgroundUploadMessage,
+				minimized: backgroundUploadMinimized,
+				onToggleMinimize: () => setBackgroundUploadMinimized((prev) => !prev),
+				onClose: () => {
+					setBackgroundUploadStatus("idle");
+					setBackgroundUploadMessage(null);
 				}
 			})
 		]

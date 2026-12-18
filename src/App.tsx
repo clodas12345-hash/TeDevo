@@ -24,6 +24,7 @@ import { SettingsModal, SettingsTab } from './components/SettingsModal';
 import { TopicDetailModal, KpiTopic } from './components/TopicDetailModal';
 import { AboutAppModal } from './components/AboutAppModal';
 import { PushBannerToast } from './components/PushBannerToast';
+import { BackgroundUploadWidget } from './components/BackgroundUploadWidget';
 import { IS_NATIVE_APK, IS_OFFLINE_PREVIEW } from './services/appRuntime';
 import { tedevoClient, SyncStatusInfo } from './services/tedevoClient';
 import {
@@ -146,7 +147,9 @@ export default function App() {
   const [backgroundUploadingApk, setBackgroundUploadingApk] = useState(false);
   const [backgroundUploadProgress, setBackgroundUploadProgress] = useState(0);
   const [backgroundUploadFileName, setBackgroundUploadFileName] = useState<string | null>(null);
-  const [backgroundUploadFeedback, setBackgroundUploadFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [backgroundUploadStatus, setBackgroundUploadStatus] = useState<'idle' | 'uploading' | 'success' | 'error'>('idle');
+  const [backgroundUploadMessage, setBackgroundUploadMessage] = useState<string | null>(null);
+  const [backgroundUploadMinimized, setBackgroundUploadMinimized] = useState(false);
   const [showAboutApp, setShowAboutApp] = useState(false);
   const [selectedTopic, setSelectedTopic] = useState<KpiTopic | null>(null);
 
@@ -912,42 +915,58 @@ export default function App() {
   ) => {
     if (!currentUser) throw new Error('Usuário não conectado.');
     setBackgroundUploadingApk(true);
-    setBackgroundUploadProgress(0);
+    setBackgroundUploadStatus('uploading');
+    setBackgroundUploadProgress(3);
     setBackgroundUploadFileName(file.name);
-    setBackgroundUploadFeedback(null);
+    setBackgroundUploadMessage('Iniciando envio em segundo plano...');
+    setBackgroundUploadMinimized(false);
 
-    try {
-      const res = await tedevoClient.uploadApkFile(file, {
-        senderPhone: currentUser.phone,
-        version,
-        onProgress: pct => {
-          setBackgroundUploadProgress(pct);
-          onProgress?.(pct);
-        }
-      });
+    // Launch upload asynchronously so the user can close settings and navigate around the app
+    (async () => {
+      try {
+        const res = await tedevoClient.uploadApkFile(file, {
+          senderPhone: currentUser.phone,
+          version,
+          onProgress: pct => {
+            setBackgroundUploadProgress(pct);
+            if (pct < 10) {
+              setBackgroundUploadMessage('Preparando arquivo para a nuvem...');
+            } else if (pct < 95) {
+              setBackgroundUploadMessage(`Enviando partes do APK (${pct}%)...`);
+            } else {
+              setBackgroundUploadMessage('Finalizando gravação na nuvem...');
+            }
+            onProgress?.(pct);
+          }
+        });
 
-      const pubRes = await tedevoClient.publishApkUpdate({
-        downloadUrl: res.downloadUrl,
-        message: 'Nova versão do aplicativo TeDevo disponível na nuvem! Toque para baixar e atualizar.',
-        senderPhone: currentUser.phone
-      });
+        const pubRes = await tedevoClient.publishApkUpdate({
+          downloadUrl: res.downloadUrl,
+          message: 'Nova versão do aplicativo TeDevo disponível na nuvem! Toque para baixar e atualizar.',
+          senderPhone: currentUser.phone
+        });
 
-      setApkUpdate(pubRes.apkUpdate);
-      await fetchData();
-      setBackgroundUploadFeedback({
-        ok: true,
-        text: `APK "${res.fileName}" enviado e publicado com sucesso!`
-      });
-      return res;
-    } catch (err: any) {
-      setBackgroundUploadFeedback({
-        ok: false,
-        text: err?.message || 'Falha no upload do APK.'
-      });
-      throw err;
-    } finally {
-      setBackgroundUploadingApk(false);
-    }
+        setApkUpdate(pubRes.apkUpdate);
+        await fetchData();
+        setBackgroundUploadProgress(100);
+        setBackgroundUploadStatus('success');
+        setBackgroundUploadMessage(`APK "${res.fileName}" publicado com sucesso na nuvem!`);
+      } catch (err: any) {
+        setBackgroundUploadStatus('error');
+        setBackgroundUploadMessage(err?.message || 'Falha no upload do APK.');
+      } finally {
+        setBackgroundUploadingApk(false);
+      }
+    })();
+
+    return {
+      downloadUrl: '',
+      fileName: file.name,
+      fileSize: file.size,
+      storagePath: '',
+      deletedOldFiles: 0,
+      remainingCloudFiles: 1
+    };
   };
 
   const handleDeleteApkUpdate = async () => {
@@ -1237,6 +1256,21 @@ export default function App() {
           }}
         />
       )}
+
+      {/* Pop-up flutuante para acompanhamento de upload de APK em segundo plano */}
+      <BackgroundUploadWidget
+        isUploading={backgroundUploadingApk}
+        status={backgroundUploadStatus}
+        progress={backgroundUploadProgress}
+        fileName={backgroundUploadFileName}
+        message={backgroundUploadMessage}
+        minimized={backgroundUploadMinimized}
+        onToggleMinimize={() => setBackgroundUploadMinimized(prev => !prev)}
+        onClose={() => {
+          setBackgroundUploadStatus('idle');
+          setBackgroundUploadMessage(null);
+        }}
+      />
     </div>
   );
 }
