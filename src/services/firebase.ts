@@ -82,7 +82,7 @@ export const firebaseRuntimeConfig = {
 };
 
 const APK_CHUNK_SENDER = '0000000000';
-const APK_RAW_CHUNK_BYTES = 320 * 1024; // 320 KB per chunk (~430 KB base64, well within Firestore 1MB doc limit)
+const APK_RAW_CHUNK_BYTES = 200 * 1024; // 200 KB per chunk (~273 KB base64, strictly under 350,000 rule limit)
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
   const step = 0x8000;

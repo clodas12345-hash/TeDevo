@@ -129,7 +129,7 @@ service cloud.firestore {
         && data.status in ['pending', 'accepted', 'rejected']
         && data.createdAt is string && data.createdAt.size() <= 40
         && (!('proposedName' in data) || (data.proposedName is string && data.proposedName.size() <= 100))
-        && (!('proposedAvatar' in data) || (data.proposedAvatar is string && data.proposedAvatar.size() <= 350000))
+        && (!('proposedAvatar' in data) || (data.proposedAvatar is string && data.proposedAvatar.size() <= 500000))
         && (!('proposedPixKey' in data) || (data.proposedPixKey is string && data.proposedPixKey.size() <= 140))
         && (!('note' in data) || (data.note is string && data.note.size() <= 300))
         && (!('respondedAt' in data) || (data.respondedAt is string && data.respondedAt.size() <= 40));
