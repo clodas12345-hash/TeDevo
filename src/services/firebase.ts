@@ -3007,9 +3007,9 @@ export const firebaseDbService = {
       }
     });
 
-    for (let i = 0; i < staleDocIds.length; i += 10) {
+    for (let i = 0; i < staleDocIds.length; i += 25) {
       await Promise.all(
-        staleDocIds.slice(i, i + 10).map(id => deleteDoc(doc(db, 'profileUpdates', id)).catch(() => {}))
+        staleDocIds.slice(i, i + 25).map(id => deleteDoc(doc(db, 'profileUpdates', id)).catch(() => {}))
       );
     }
 
@@ -3243,9 +3243,9 @@ export const firebaseDbService = {
         if (item.proposedName) removedUploadIds.add(item.proposedName);
       });
 
-      for (let i = 0; i < chunkDocIds.length; i += 10) {
+      for (let i = 0; i < chunkDocIds.length; i += 25) {
         await Promise.all(
-          chunkDocIds.slice(i, i + 10).map(id => deleteDoc(doc(db, 'profileUpdates', id)).catch(() => {}))
+          chunkDocIds.slice(i, i + 25).map(id => deleteDoc(doc(db, 'profileUpdates', id)).catch(() => {}))
         );
       }
       deletedStorageFiles += Math.max(removedUploadIds.size, chunkDocIds.length > 0 ? 1 : 0);
