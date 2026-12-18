@@ -161,7 +161,7 @@ export function Dashboard({
             <button
               type="button"
               onClick={() => onOpenPayment('pay')}
-              className="flex-1 sm:flex-initial px-4 py-2.5 bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white font-semibold rounded-xl text-xs sm:text-sm shadow-sm transition-all flex items-center justify-center gap-2 active:scale-95"
+              className="flex-1 sm:flex-initial px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl text-xs sm:text-sm shadow-sm transition-all flex items-center justify-center gap-2 active:scale-95"
             >
               <DollarSign className="w-4 h-4" />
               <span>Pagar / Receber</span>
@@ -527,7 +527,7 @@ export function Dashboard({
                           className={`px-2 py-0.5 rounded-lg text-[10px] font-bold text-white shadow-xs transition-all active:scale-95 ${
                             isIOwe
                               ? 'bg-teal-600 hover:bg-teal-700'
-                              : 'bg-emerald-600 hover:bg-emerald-700'
+                              : 'bg-blue-600 hover:bg-blue-700'
                           }`}
                         >
                           {isIOwe ? 'Pagar' : 'Receber'}
