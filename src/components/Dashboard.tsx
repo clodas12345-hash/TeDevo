@@ -14,14 +14,12 @@ import {
   Clock,
   CheckCircle2,
   AlertCircle,
-  Cloud,
   CloudOff,
   RefreshCw,
   ChevronRight,
   UserCheck,
   Phone,
-  CloudDownload,
-  Settings
+  CloudDownload
 } from 'lucide-react';
 
 interface DashboardProps {
@@ -37,7 +35,8 @@ interface DashboardProps {
   onManualSync?: () => Promise<void> | void;
   onOpenSettings?: (tab?: 'cloud' | 'reminders' | 'permissions') => void;
   onOpenAddDebt: () => void;
-  onOpenPayment: () => void;
+  onOpenPayment: (mode?: 'pay' | 'receive') => void;
+  onOpenPaymentForDebt?: (debt: Debt) => void;
   onQuickDiarista?: () => void;
   onSelectTab: (tab: string) => void;
   onOpenNotifications?: () => void;
@@ -55,14 +54,17 @@ export function Dashboard({
   isSyncing = false,
   apkUpdate,
   onManualSync,
-  onOpenSettings,
   onOpenAddDebt,
   onOpenPayment,
+  onOpenPaymentForDebt,
   onSelectTab,
   onOpenNotifications,
   onOpenTopic
 }: DashboardProps) {
   const [reconnecting, setReconnecting] = useState(false);
+  const [downloadingApk, setDownloadingApk] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState(0);
+  const [apkDownloadError, setApkDownloadError] = useState<string | null>(null);
 
   // Calculate totals using normalized phone matching
   const myConfirmedDebts = debts.filter(
@@ -113,7 +115,6 @@ export function Dashboard({
 
   const recentPayments = payments.slice().reverse().slice(0, 4);
 
-  const isCloudConnected = syncStatus?.mode === 'cloud';
   const isLocalFallback = syncStatus?.mode === 'local_fallback';
 
   const handleReconnect = async () => {
@@ -139,39 +140,9 @@ export function Dashboard({
               textClassName="text-2xl"
             />
             <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-                  Olá, {currentUser.name}
-                </h2>
-
-                {isCloudConnected ? (
-                  <button
-                    type="button"
-                    onClick={() => onManualSync?.()}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0"
-                    title="Sincronizado em tempo real com Firebase Firestore. Toque para atualizar."
-                  >
-                    <Cloud className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span>Firebase Nuvem</span>
-                    <RefreshCw className={`w-2.5 h-2.5 ml-0.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
-                  </button>
-                ) : isLocalFallback ? (
-                  <button
-                    type="button"
-                    onClick={() => onOpenSettings?.('cloud')}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 transition-colors"
-                    title="Sem conexão com o Firebase Firestore. Toque para configurar."
-                  >
-                    <CloudOff className="w-3 h-3 text-rose-600 dark:text-rose-400" />
-                    <span>Firebase Desconectado</span>
-                  </button>
-                ) : (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                    <CloudOff className="w-3 h-3" />
-                    <span>Modo Local</span>
-                  </span>
-                )}
-              </div>
+              <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                Olá, {currentUser.name}
+              </h2>
               <p className="text-xs text-slate-500 font-mono mt-0.5">
                 {currentUser.phone}
               </p>
@@ -189,11 +160,11 @@ export function Dashboard({
             </button>
             <button
               type="button"
-              onClick={onOpenPayment}
+              onClick={() => onOpenPayment('pay')}
               className="flex-1 sm:flex-initial px-4 py-2.5 bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white font-semibold rounded-xl text-xs sm:text-sm shadow-sm transition-all flex items-center justify-center gap-2 active:scale-95"
             >
               <DollarSign className="w-4 h-4" />
-              <span>Registrar Pagamento</span>
+              <span>Pagar / Receber</span>
             </button>
           </div>
         </div>
@@ -226,44 +197,67 @@ export function Dashboard({
               <RefreshCw className={`w-3.5 h-3.5 ${reconnecting || isSyncing ? 'animate-spin' : ''}`} />
               <span>{reconnecting ? 'Tentando...' : 'Reconectar'}</span>
             </button>
-            {onOpenSettings && (
-              <button
-                type="button"
-                onClick={() => onOpenSettings('cloud')}
-                className="px-3 py-2 bg-white dark:bg-slate-800 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 rounded-xl text-xs font-semibold inline-flex items-center gap-1"
-              >
-                <Settings className="w-3.5 h-3.5" />
-                <span>Configurar</span>
-              </button>
-            )}
           </div>
         </div>
       )}
 
       {/* APK Cloud Update Notification Banner for Members */}
       {apkUpdate && apkUpdate.downloadUrl && (
-        <div className="bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 bg-indigo-600 text-white rounded-xl flex items-center justify-center shrink-0">
-              <CloudDownload className="w-5 h-5" />
+        <div className="bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 rounded-2xl p-4 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 bg-indigo-600 text-white rounded-xl flex items-center justify-center shrink-0">
+                <CloudDownload className="w-5 h-5" />
+              </div>
+              <div>
+                <h4 className="text-sm font-bold text-indigo-950 dark:text-indigo-100">
+                  Nova atualização do TeDevo disponível!
+                </h4>
+                <p className="text-xs text-indigo-700 dark:text-indigo-300 mt-0.5">
+                  {apkUpdate.message || 'Nova versão do aplicativo TeDevo disponível na nuvem! Toque para baixar e atualizar.'}
+                </p>
+              </div>
             </div>
-            <div>
-              <h4 className="text-sm font-bold text-indigo-950 dark:text-indigo-100">
-                Nova atualização do TeDevo disponível!
-              </h4>
-              <p className="text-xs text-indigo-700 dark:text-indigo-300 mt-0.5">
-                {apkUpdate.message || 'Nova versão do aplicativo TeDevo disponível na nuvem! Toque para baixar e atualizar.'}
-              </p>
-            </div>
+            <button
+              type="button"
+              disabled={downloadingApk}
+              onClick={async () => {
+                setDownloadingApk(true);
+                setDownloadProgress(0);
+                setApkDownloadError(null);
+                try {
+                  await triggerApkDownload(apkUpdate.downloadUrl, pct => setDownloadProgress(pct));
+                } catch (err: any) {
+                  setApkDownloadError(err?.message || 'Erro ao baixar o arquivo APK.');
+                } finally {
+                  setDownloadingApk(false);
+                }
+              }}
+              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-60 text-white rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-95 shrink-0"
+            >
+              <CloudDownload className="w-3.5 h-3.5" />
+              <span>
+                {downloadingApk
+                  ? downloadProgress > 0
+                    ? `Baixando ${downloadProgress}%`
+                    : 'Baixando...'
+                  : 'Baixar APK Direto'}
+              </span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => triggerApkDownload(apkUpdate.downloadUrl)}
-            className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-95 shrink-0"
-          >
-            <CloudDownload className="w-3.5 h-3.5" />
-            <span>Baixar APK Direto</span>
-          </button>
+          {downloadingApk && (
+            <div className="w-full h-1.5 bg-indigo-100 dark:bg-indigo-900/50 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-indigo-600 transition-all duration-200"
+                style={{ width: `${downloadProgress}%` }}
+              />
+            </div>
+          )}
+          {apkDownloadError && (
+            <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
+              {apkDownloadError}
+            </p>
+          )}
         </div>
       )}
 
@@ -502,7 +496,7 @@ export function Dashboard({
                     </div>
                   </div>
 
-                  <div className="text-right shrink-0">
+                  <div className="text-right shrink-0 flex flex-col items-end gap-1">
                     <div
                       className={`text-sm font-black tabular-nums ${
                         isIOwe ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'
@@ -510,21 +504,36 @@ export function Dashboard({
                     >
                       R$ {formatBrl(debt.amount)}
                     </div>
-                    <span
-                      className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-medium ${
-                        debt.status === 'confirmed'
-                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                          debt.status === 'confirmed'
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : debt.status === 'pending_confirmation'
+                              ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                              : 'bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {debt.status === 'confirmed'
+                          ? 'Confirmada'
                           : debt.status === 'pending_confirmation'
-                            ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-                            : 'bg-slate-200 text-slate-700'
-                      }`}
-                    >
-                      {debt.status === 'confirmed'
-                        ? 'Confirmada'
-                        : debt.status === 'pending_confirmation'
-                          ? 'Pendente'
-                          : 'Quitada'}
-                    </span>
+                            ? 'Pendente'
+                            : 'Quitada'}
+                      </span>
+                      {onOpenPaymentForDebt && debt.status !== 'settled' && debt.amount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPaymentForDebt(debt)}
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-bold text-white shadow-xs transition-all active:scale-95 ${
+                            isIOwe
+                              ? 'bg-teal-600 hover:bg-teal-700'
+                              : 'bg-emerald-600 hover:bg-emerald-700'
+                          }`}
+                        >
+                          {isIOwe ? 'Pagar' : 'Receber'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );

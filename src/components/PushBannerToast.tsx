@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { NotificationItem } from '../types';
 import { X, ArrowRight, CloudDownload } from 'lucide-react';
 import { triggerApkDownload } from '../utils/apk';
@@ -15,6 +16,9 @@ export function PushBannerToast({
   onDismiss,
   onOpenNotification
 }: PushBannerToastProps) {
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadPct, setDownloadPct] = useState(0);
+
   if (banners.length === 0) return null;
 
   return (
@@ -57,14 +61,29 @@ export function PushBannerToast({
                 {isApk && (
                   <button
                     type="button"
-                    onClick={e => {
+                    disabled={downloadingId === notif.id}
+                    onClick={async e => {
                       e.stopPropagation();
-                      triggerApkDownload(notif.actionUrl);
+                      setDownloadingId(notif.id);
+                      setDownloadPct(0);
+                      try {
+                        await triggerApkDownload(notif.actionUrl, pct => setDownloadPct(pct));
+                      } catch {
+                        onOpenNotification(notif);
+                      } finally {
+                        setDownloadingId(null);
+                      }
                     }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-[10px] font-bold shadow-xs active:scale-95"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-60 text-white text-[10px] font-bold shadow-xs active:scale-95"
                   >
                     <CloudDownload className="w-3 h-3" />
-                    <span>Baixar APK Direto</span>
+                    <span>
+                      {downloadingId === notif.id
+                        ? downloadPct > 0
+                          ? `Baixando ${downloadPct}%`
+                          : 'Baixando...'
+                        : 'Baixar APK Direto'}
+                    </span>
                   </button>
                 )}
               </div>

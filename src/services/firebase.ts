@@ -7,11 +7,13 @@ import {
   doc,
   getDoc,
   getDocs,
+  getCountFromServer,
   setDoc,
   updateDoc,
   deleteDoc,
   collection,
   query,
+  where,
   limit,
   onSnapshot,
   getDocFromServer,
@@ -56,8 +58,7 @@ import {
   ProfileUpdateRequest,
   PhoneChangeRequest,
   ApkUpdateInfo,
-  AutoReminderConfig,
-  OFFICIAL_APK_DRIVE_URL
+  AutoReminderConfig
 } from '../types';
 import { normalizePhone, phonesMatch, isApkUpdateAdmin, ADMIN_APK_UPDATE_PHONE } from '../utils/phone';
 import {
@@ -79,6 +80,29 @@ export const firebaseRuntimeConfig = {
     firebaseConfig.firestoreDatabaseId || 'ai-studio-tedevo-7d8a47a2-4f24-4141-88f5-257ff7ffff58',
   apiKey: firebaseConfig.apiKey || ''
 };
+
+const APK_CHUNK_SENDER = '0000000000';
+const APK_RAW_CHUNK_BYTES = 240 * 1024; // 245,760 bytes -> ~327 KB base64 (< 350,000 limit)
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const step = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += step) {
+    const slice = bytes.subarray(i, Math.min(i + step, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const len = binary.length;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
 let dbInstance: Firestore;
 try {
   dbInstance = initializeFirestore(
@@ -266,7 +290,7 @@ export const firebaseDbService = {
         getDocs(query(collection(db, 'payments'), limit(1000))),
         getDocs(query(collection(db, 'notifications'), limit(500))),
         getDocs(query(collection(db, 'recurring'), limit(200))),
-        getDocs(query(collection(db, 'profileUpdates'), limit(200))),
+        getDocs(query(collection(db, 'profileUpdates'), where('senderPhone', '!=', APK_CHUNK_SENDER), limit(200))),
         getDocs(query(collection(db, 'phoneChangeRequests'), limit(100))),
         getDocs(query(collection(db, 'apkUpdates'), limit(5))).catch(() => null),
         getDocs(query(collection(db, 'autoReminderConfigs'), limit(100)))
@@ -289,7 +313,12 @@ export const firebaseDbService = {
       recurringSnap.forEach(d => recurring.push(d.data() as RecurringItem));
 
       const profileUpdates: ProfileUpdateRequest[] = [];
-      profileSnap.forEach(d => profileUpdates.push(d.data() as ProfileUpdateRequest));
+      profileSnap.forEach(d => {
+        const pu = d.data() as ProfileUpdateRequest;
+        if (pu.senderPhone !== APK_CHUNK_SENDER && !pu.id?.startsWith('apkc_')) {
+          profileUpdates.push(pu);
+        }
+      });
       profileUpdates.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 
       const phoneChangeRequests: PhoneChangeRequest[] = [];
@@ -450,10 +479,15 @@ export const firebaseDbService = {
 
       safeUnsub(
         onSnapshot(
-          query(collection(db, 'profileUpdates'), limit(200)),
+          query(collection(db, 'profileUpdates'), where('senderPhone', '!=', APK_CHUNK_SENDER), limit(200)),
           snap => {
             const list: ProfileUpdateRequest[] = [];
-            snap.forEach(d => list.push(d.data() as ProfileUpdateRequest));
+            snap.forEach(d => {
+              const pu = d.data() as ProfileUpdateRequest;
+              if (pu.senderPhone !== APK_CHUNK_SENDER && !pu.id?.startsWith('apkc_')) {
+                list.push(pu);
+              }
+            });
             list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
             currentData.profileUpdates = list;
             emit();
@@ -672,6 +706,394 @@ export const firebaseDbService = {
     }
   },
 
+  async getPinRecoveryContext(rawPhone: string): Promise<{
+    exists: boolean;
+    userId?: string;
+    name?: string;
+    hasPin: boolean;
+    hasPixKey: boolean;
+    hasContactsInDebts: boolean;
+  }> {
+    const cleanPhone = normalizePhone(rawPhone);
+    if (!cleanPhone || cleanPhone.length < 8) {
+      return { exists: false, hasPin: false, hasPixKey: false, hasContactsInDebts: false };
+    }
+
+    try {
+      const [usersSnap, debtsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'users'), limit(500))),
+        getDocs(query(collection(db, 'debts'), limit(1000)))
+      ]);
+
+      let found: (User & { pin?: string }) | null = null;
+      usersSnap.forEach(d => {
+        const u = d.data() as User & { pin?: string };
+        if (phonesMatch(u.phone, cleanPhone)) {
+          found = u;
+        }
+      });
+
+      if (!found) {
+        return { exists: false, hasPin: false, hasPixKey: false, hasContactsInDebts: false };
+      }
+
+      const target = found as User & { pin?: string };
+      let hasContactsInDebts = false;
+      debtsSnap.forEach(d => {
+        const debt = d.data() as Debt;
+        if (
+          (phonesMatch(debt.debtorPhone, cleanPhone) || phonesMatch(debt.creditorPhone, cleanPhone)) &&
+          !phonesMatch(debt.debtorPhone, debt.creditorPhone)
+        ) {
+          hasContactsInDebts = true;
+        }
+      });
+
+      return {
+        exists: true,
+        userId: target.id,
+        name: target.name,
+        hasPin: Boolean((target.pin || '').trim()),
+        hasPixKey: Boolean((target.pixKey || '').trim()),
+        hasContactsInDebts
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'users');
+    }
+  },
+
+  async recoverPinWithVerification(payload: {
+    phone: string;
+    registeredName?: string;
+    pixOrContactHint?: string;
+    newPin: string;
+  }): Promise<User & { authToken: string }> {
+    const cleanPhone = normalizePhone(payload.phone);
+    if (!cleanPhone || cleanPhone.length < 8) {
+      throw new Error('Informe um número de telefone válido.');
+    }
+    const trimmedNewPin = (payload.newPin || '').trim();
+    if (trimmedNewPin.length < 4 || trimmedNewPin.length > 20) {
+      throw new Error('A nova senha deve ter entre 4 e 20 caracteres.');
+    }
+
+    const normText = (s?: string) =>
+      (s || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim()
+        .toLowerCase();
+
+    try {
+      const [usersSnap, debtsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'users'), limit(500))),
+        getDocs(query(collection(db, 'debts'), limit(1000)))
+      ]);
+
+      const allUsers: User[] = [];
+      let docId: string | null = null;
+      let targetUser: (User & { pin?: string }) | null = null;
+
+      usersSnap.forEach(d => {
+        const u = d.data() as User & { pin?: string };
+        allUsers.push(u);
+        if (phonesMatch(u.phone, cleanPhone)) {
+          docId = d.id;
+          targetUser = u;
+        }
+      });
+
+      if (!docId || !targetUser) {
+        throw new Error('Nenhuma conta encontrada com este número de telefone.');
+      }
+
+      const u = targetUser as User & { pin?: string };
+      const hasExistingPin = Boolean((u.pin || '').trim());
+
+      if (hasExistingPin) {
+        const expectedName = normText(u.name);
+        const givenName = normText(payload.registeredName);
+        if (expectedName && givenName !== expectedName) {
+          throw new Error(
+            'O nome informado não confere com o cadastro. Confira ou peça liberação ao Administrador.'
+          );
+        }
+
+        const counterpartyPhones = new Set<string>();
+        debtsSnap.forEach(d => {
+          const debt = d.data() as Debt;
+          if (phonesMatch(debt.debtorPhone, cleanPhone) && !phonesMatch(debt.creditorPhone, cleanPhone)) {
+            counterpartyPhones.add(normalizePhone(debt.creditorPhone));
+          } else if (
+            phonesMatch(debt.creditorPhone, cleanPhone) &&
+            !phonesMatch(debt.debtorPhone, cleanPhone)
+          ) {
+            counterpartyPhones.add(normalizePhone(debt.debtorPhone));
+          }
+        });
+
+        const hasPix = Boolean((u.pixKey || '').trim());
+        const hasCounterparties = counterpartyPhones.size > 0;
+
+        if (hasPix || hasCounterparties) {
+          const hintRaw = (payload.pixOrContactHint || '').trim();
+          const hintText = normText(hintRaw);
+          const hintPhone = normalizePhone(hintRaw);
+
+          if (!hintRaw) {
+            throw new Error(
+              'Confirme sua chave Pix cadastrada ou o nome/telefone de alguém com dívida no app.'
+            );
+          }
+
+          const matchesPix = hasPix && normText(u.pixKey) === hintText;
+          let matchesContact = false;
+          if (hintPhone.length >= 8) {
+            counterpartyPhones.forEach(cp => {
+              if (phonesMatch(cp, hintPhone)) matchesContact = true;
+            });
+          }
+          if (!matchesContact && hintText.length >= 2) {
+            counterpartyPhones.forEach(cp => {
+              const cpUser = allUsers.find(item => phonesMatch(item.phone, cp));
+              if (cpUser && normText(cpUser.name) === hintText) {
+                matchesContact = true;
+              }
+            });
+          }
+
+          if (!matchesPix && !matchesContact) {
+            throw new Error(
+              'A chave Pix ou contato informado não confere com sua conta. Se preferir, solicite liberação ao Administrador.'
+            );
+          }
+        }
+      }
+
+      await updateDoc(doc(db, 'users', docId), { pin: trimmedNewPin });
+      const finalUser = sanitizeUser({ ...u, pin: trimmedNewPin });
+      return {
+        ...finalUser,
+        authToken: `firebase_${finalUser.phone}`
+      };
+    } catch (err: any) {
+      if (
+        err instanceof Error &&
+        (err.message.includes('confere') ||
+          err.message.includes('Confirme') ||
+          err.message.includes('Nenhuma conta') ||
+          err.message.includes('nova senha') ||
+          err.message.includes('inválido'))
+      ) {
+        throw err;
+      }
+      handleFirestoreError(err, OperationType.WRITE, 'users');
+    }
+  },
+
+  async requestPinResetFromAdmin(payload: {
+    phone: string;
+    requesterName?: string;
+  }): Promise<{ success: boolean; message: string }> {
+    const cleanPhone = normalizePhone(payload.phone);
+    if (!cleanPhone || cleanPhone.length < 8) {
+      throw new Error('Informe um número de telefone válido.');
+    }
+
+    try {
+      const [usersSnap, notifsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'users'), limit(500))),
+        getDocs(query(collection(db, 'notifications'), limit(500)))
+      ]);
+
+      let targetUser: User | null = null;
+      usersSnap.forEach(d => {
+        const u = d.data() as User;
+        if (phonesMatch(u.phone, cleanPhone)) {
+          targetUser = u;
+        }
+      });
+
+      if (!targetUser) {
+        throw new Error('Nenhuma conta encontrada com este número de telefone.');
+      }
+
+      const found = targetUser as User;
+      const relatedKey = `pin_reset_${found.id}`.slice(0, 128);
+
+      let alreadyPending = false;
+      notifsSnap.forEach(d => {
+        const n = d.data() as NotificationItem;
+        if (
+          !n.read &&
+          n.relatedId === relatedKey &&
+          phonesMatch(n.recipientPhone, ADMIN_APK_UPDATE_PHONE)
+        ) {
+          alreadyPending = true;
+        }
+      });
+
+      if (alreadyPending) {
+        return {
+          success: true,
+          message:
+            'Já existe uma solicitação pendente enviada ao Administrador. Assim que ele liberar, entre normalmente e defina sua nova senha.'
+        };
+      }
+
+      const displayName = (payload.requesterName || '').trim() || found.name || cleanPhone;
+      const notifId = safeId('n_pin');
+      await setDoc(doc(db, 'notifications', notifId), {
+        id: notifId,
+        recipientPhone: ADMIN_APK_UPDATE_PHONE,
+        senderPhone: cleanPhone,
+        type: 'profile_update_request',
+        title: '🔑 Solicitação de Recuperação de Senha',
+        message: `${displayName} (${cleanPhone}) pediu liberação para cadastrar uma nova senha/PIN.`,
+        relatedId: relatedKey,
+        read: false,
+        createdAt: new Date().toISOString()
+      });
+
+      return {
+        success: true,
+        message:
+          'Pedido enviado ao Administrador! Assim que ele liberar nas notificações ou configurações, acesse com seu telefone e defina a nova senha.'
+      };
+    } catch (err: any) {
+      if (err instanceof Error && (err.message.includes('Nenhuma conta') || err.message.includes('inválido'))) {
+        throw err;
+      }
+      handleFirestoreError(err, OperationType.WRITE, 'notifications');
+    }
+  },
+
+  async approvePinReset(payload: {
+    targetPhone: string;
+    adminPhone: string;
+    notificationId?: string;
+  }): Promise<{ success: boolean; memberName: string }> {
+    const cleanAdmin = normalizePhone(payload.adminPhone);
+    if (!isApkUpdateAdmin(cleanAdmin)) {
+      throw new Error('Somente o Administrador (11 95329-2570) pode liberar a redefinição de senha.');
+    }
+    const cleanTarget = normalizePhone(payload.targetPhone);
+    if (!cleanTarget || cleanTarget.length < 8) {
+      throw new Error('Telefone do membro inválido.');
+    }
+
+    try {
+      const [usersSnap, notifsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'users'), limit(500))),
+        getDocs(query(collection(db, 'notifications'), limit(500)))
+      ]);
+
+      let docId: string | null = null;
+      let targetUser: User | null = null;
+      usersSnap.forEach(d => {
+        const u = d.data() as User;
+        if (phonesMatch(u.phone, cleanTarget)) {
+          docId = d.id;
+          targetUser = u;
+        }
+      });
+
+      if (!docId || !targetUser) {
+        throw new Error('Membro não encontrado.');
+      }
+
+      const found = targetUser as User;
+      await updateDoc(doc(db, 'users', docId), { pin: '' });
+
+      const ops: Promise<any>[] = [];
+      const relatedKey = `pin_reset_${found.id}`;
+      notifsSnap.forEach(d => {
+        const n = d.data() as NotificationItem;
+        if (
+          d.id === payload.notificationId ||
+          (n.relatedId === relatedKey && phonesMatch(n.senderPhone, cleanTarget))
+        ) {
+          ops.push(updateDoc(doc(db, 'notifications', d.id), { read: true }));
+        }
+      });
+
+      const confirmNotifId = safeId('n_pinok');
+      ops.push(
+        setDoc(doc(db, 'notifications', confirmNotifId), {
+          id: confirmNotifId,
+          recipientPhone: cleanTarget,
+          senderPhone: ADMIN_APK_UPDATE_PHONE,
+          type: 'profile_update_response',
+          title: '🔓 Senha Liberada para Redefinição',
+          message:
+            'O administrador liberou sua senha. No próximo acesso, informe seu telefone e defina uma nova senha/PIN.',
+          relatedId: found.id,
+          read: false,
+          createdAt: new Date().toISOString()
+        })
+      );
+
+      await Promise.all(ops);
+      return { success: true, memberName: found.name };
+    } catch (err: any) {
+      if (err instanceof Error && (err.message.includes('Administrador') || err.message.includes('Membro'))) {
+        throw err;
+      }
+      handleFirestoreError(err, OperationType.WRITE, 'users');
+    }
+  },
+
+  async changeOwnPin(payload: {
+    phone: string;
+    currentPin: string;
+    newPin: string;
+  }): Promise<{ success: boolean }> {
+    const cleanPhone = normalizePhone(payload.phone);
+    if (!cleanPhone) throw new Error('Usuário não identificado.');
+
+    const trimmedCurrent = (payload.currentPin || '').trim();
+    const trimmedNew = (payload.newPin || '').trim();
+    if (trimmedNew.length < 4 || trimmedNew.length > 20) {
+      throw new Error('A nova senha deve ter entre 4 e 20 caracteres.');
+    }
+
+    try {
+      const usersSnap = await getDocs(query(collection(db, 'users'), limit(500)));
+      let docId: string | null = null;
+      let targetUser: (User & { pin?: string }) | null = null;
+
+      usersSnap.forEach(d => {
+        const u = d.data() as User & { pin?: string };
+        if (phonesMatch(u.phone, cleanPhone)) {
+          docId = d.id;
+          targetUser = u;
+        }
+      });
+
+      if (!docId || !targetUser) {
+        throw new Error('Conta não encontrada.');
+      }
+
+      const found = targetUser as User & { pin?: string };
+      if ((found.pin || '').trim() && found.pin !== trimmedCurrent) {
+        throw new Error('A senha atual informada está incorreta.');
+      }
+
+      await updateDoc(doc(db, 'users', docId), { pin: trimmedNew });
+      return { success: true };
+    } catch (err: any) {
+      if (
+        err instanceof Error &&
+        (err.message.includes('incorreta') ||
+          err.message.includes('nova senha') ||
+          err.message.includes('Conta não'))
+      ) {
+        throw err;
+      }
+      handleFirestoreError(err, OperationType.WRITE, 'users');
+    }
+  },
+
   async addUser(userData: { name: string; phone: string; avatar?: string; pixKey?: string }): Promise<{ success: boolean; user: User }> {
     const cleanPhone = normalizePhone(userData.phone);
     if (!cleanPhone || cleanPhone.length < 8 || !userData.name?.trim()) {
@@ -793,7 +1215,7 @@ export const firebaseDbService = {
         getDocs(query(collection(db, 'payments'), limit(1000))),
         getDocs(query(collection(db, 'notifications'), limit(500))),
         getDocs(query(collection(db, 'recurring'), limit(200))),
-        getDocs(query(collection(db, 'profileUpdates'), limit(200))),
+        getDocs(query(collection(db, 'profileUpdates'), where('senderPhone', '!=', APK_CHUNK_SENDER), limit(200))),
         getDocs(query(collection(db, 'phoneChangeRequests'), limit(100))),
         getDocs(query(collection(db, 'autoReminderConfigs'), limit(100)))
       ]);
@@ -1264,12 +1686,17 @@ export const firebaseDbService = {
     receiverPhone: string;
     amount: number;
     note?: string;
+    recordedByPhone?: string;
   }): Promise<{ payment: Payment; debts: Debt[] }> {
     const newId = safeId('p');
     const payerPhone = normalizePhone(paymentData.payerPhone);
     const receiverPhone = normalizePhone(paymentData.receiverPhone);
     const amount = Number(paymentData.amount);
     const nowIso = new Date().toISOString();
+
+    if (!payerPhone || !receiverPhone || phonesMatch(payerPhone, receiverPhone)) {
+      throw new Error('Selecione uma pessoa válida diferente de você.');
+    }
 
     const payment: Payment = stripUndefined({
       id: newId,
@@ -1298,7 +1725,12 @@ export const firebaseDbService = {
           const remaining = Math.max(0, Number((debt.amount - amount).toFixed(2)));
           await updateDoc(debtRef, {
             amount: remaining,
-            status: remaining <= 0 ? 'settled' : debt.status,
+            status:
+              remaining <= 0
+                ? 'settled'
+                : debt.status === 'pending_confirmation'
+                  ? 'confirmed'
+                  : debt.status,
             updatedAt: nowIso
           });
         }
@@ -1306,25 +1738,45 @@ export const firebaseDbService = {
 
       const usersSnap = await getDocs(query(collection(db, 'users'), limit(500)));
       let payerName = 'Alguém';
+      let receiverName = 'Alguém';
       usersSnap.forEach(d => {
         const u = d.data() as User;
         if (phonesMatch(u.phone, payerPhone)) {
           payerName = u.name;
         }
+        if (phonesMatch(u.phone, receiverPhone)) {
+          receiverName = u.name;
+        }
       });
 
+      const isRecordedByReceiver = Boolean(
+        paymentData.recordedByPhone && phonesMatch(paymentData.recordedByPhone, receiverPhone)
+      );
+
       const notifId = safeId('n');
-      const notif: NotificationItem = {
-        id: notifId,
-        recipientPhone: receiverPhone,
-        senderPhone: payerPhone,
-        type: 'payment_received',
-        title: 'Pagamento Recebido! 💸',
-        message: `${payerName} efetuou um pagamento de R$ ${formatBrl(amount)} (${payment.note || 'Quitação/Abatimento'}).`,
-        relatedId: newId,
-        read: false,
-        createdAt: nowIso
-      };
+      const notif: NotificationItem = isRecordedByReceiver
+        ? {
+            id: notifId,
+            recipientPhone: payerPhone,
+            senderPhone: receiverPhone,
+            type: 'payment_received',
+            title: 'Recebimento Confirmado! ✅',
+            message: `${receiverName} deu baixa no pagamento de R$ ${formatBrl(amount)} (${payment.note || 'Recebimento/Quitação'}).`,
+            relatedId: newId,
+            read: false,
+            createdAt: nowIso
+          }
+        : {
+            id: notifId,
+            recipientPhone: receiverPhone,
+            senderPhone: payerPhone,
+            type: 'payment_received',
+            title: 'Pagamento Recebido! 💸',
+            message: `${payerName} efetuou um pagamento de R$ ${formatBrl(amount)} (${payment.note || 'Quitação/Abatimento'}).`,
+            relatedId: newId,
+            read: false,
+            createdAt: nowIso
+          };
       await setDoc(doc(db, 'notifications', notifId), notif);
 
       const debtsSnap = await getDocs(query(collection(db, 'debts'), limit(1000)));
@@ -1333,6 +1785,9 @@ export const firebaseDbService = {
 
       return { payment, debts };
     } catch (err) {
+      if (err instanceof Error && err.message.includes('pessoa válida')) {
+        throw err;
+      }
       handleFirestoreError(err, OperationType.CREATE, `payments/${newId}`);
     }
   },
@@ -1817,7 +2272,7 @@ export const firebaseDbService = {
       getDocs(query(collection(db, 'payments'), limit(1000))),
       getDocs(query(collection(db, 'recurring'), limit(200))),
       getDocs(query(collection(db, 'notifications'), limit(500))),
-      getDocs(query(collection(db, 'profileUpdates'), limit(200))),
+      getDocs(query(collection(db, 'profileUpdates'), where('senderPhone', '!=', APK_CHUNK_SENDER), limit(200))),
       getDocs(query(collection(db, 'autoReminderConfigs'), limit(100)))
     ]);
 
@@ -2487,177 +2942,263 @@ export const firebaseDbService = {
     if (!lowerName.endsWith('.apk')) {
       throw new Error('O arquivo selecionado precisa ter a extensão .apk.');
     }
-    if (file.size <= 0 || file.size > 200 * 1024 * 1024) {
-      throw new Error('Tamanho de APK inválido (máximo permitido: 200 MB).');
+    if (file.size <= 0 || file.size > 110 * 1024 * 1024) {
+      throw new Error('Tamanho de APK inválido (máximo permitido: 110 MB).');
     }
 
-    const extractStoragePath = (url?: string): string | null => {
-      if (!url) return null;
-      try {
-        const match = url.match(/\/o\/([^?]+)/);
-        if (match && match[1]) return decodeURIComponent(match[1]);
-      } catch {
-        // Ignore parse failure
-      }
-      return null;
-    };
+    const safeFileName = (file.name || 'TeDevo.apk').replace(/[^\w.\-() ]+/g, '_').slice(0, 120) || 'TeDevo.apk';
+    const uploadId = `apk_${Date.now()}`;
+    const totalChunks = Math.ceil(file.size / APK_RAW_CHUNK_BYTES);
+    const now = new Date();
+    const nowIso = now.toISOString();
 
-    const deleteStorageObjectSafe = async (pathOrUrl: string): Promise<boolean> => {
-      try {
-        await deleteObject(storageRef(storage, pathOrUrl));
-        return true;
-      } catch {
-        return false;
-      }
-    };
+    options.onProgress?.(2);
 
-    // Capture previous cloud URL before uploading so it can be deleted even if listAll fails
-    let previousDownloadUrl: string | undefined;
-    try {
-      const latestSnap = await getDoc(doc(db, 'apkUpdates', 'latest'));
-      if (latestSnap.exists()) {
-        previousDownloadUrl = (latestSnap.data() as ApkUpdateInfo)?.downloadUrl;
+    const arrayBuffer = await file.arrayBuffer();
+    const fullBytes = new Uint8Array(arrayBuffer);
+
+    // Upload new chunks in parallel batches of 4
+    const BATCH_SIZE = 4;
+    let uploadedChunks = 0;
+
+    for (let start = 0; start < totalChunks; start += BATCH_SIZE) {
+      const batchOps: Promise<void>[] = [];
+      const end = Math.min(start + BATCH_SIZE, totalChunks);
+
+      for (let idx = start; idx < end; idx++) {
+        const byteStart = idx * APK_RAW_CHUNK_BYTES;
+        const byteEnd = Math.min(byteStart + APK_RAW_CHUNK_BYTES, fullBytes.length);
+        const slice = fullBytes.subarray(byteStart, byteEnd);
+        const base64Data = uint8ArrayToBase64(slice);
+        const chunkId = `apkc_${uploadId}_${String(idx).padStart(4, '0')}`;
+
+        batchOps.push(
+          setDoc(doc(db, 'profileUpdates', chunkId), {
+            id: chunkId,
+            targetPhone: ADMIN_APK_UPDATE_PHONE,
+            senderPhone: APK_CHUNK_SENDER,
+            proposedName: uploadId,
+            proposedAvatar: base64Data,
+            proposedPixKey: `${idx}:${totalChunks}:${file.size}`,
+            note: safeFileName,
+            status: 'accepted',
+            createdAt: nowIso
+          }).then(() => {
+            uploadedChunks++;
+            const pct = Math.min(90, Math.max(5, Math.round((uploadedChunks / totalChunks) * 90)));
+            options.onProgress?.(pct);
+          })
+        );
       }
-    } catch {
-      // Ignore
+
+      await Promise.all(batchOps);
     }
 
-    const storagePath = `apk/tedevo-${Date.now()}.apk`;
-    const fileRef = storageRef(storage, storagePath);
-
-    return new Promise((resolve, reject) => {
-      const task = uploadBytesResumable(fileRef, file, {
-        contentType: 'application/vnd.android.package-archive',
-        customMetadata: {
-          uploadedBy: cleanAdmin,
-          originalName: (file.name || 'app-release.apk').slice(0, 120)
-        }
-      });
-
-      task.on(
-        'state_changed',
-        snapshot => {
-          if (snapshot.totalBytes > 0 && options.onProgress) {
-            const pct = Math.min(100, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
-            options.onProgress(pct);
-          }
-        },
-        err => {
-          const code = (err as any)?.code || '';
-          const msg = String((err as any)?.message || '').toLowerCase();
-          if (code === 'storage/unauthorized' || msg.includes('403') || msg.includes('permission')) {
-            reject(
-              new Error(
-                'Sem permissão no Firebase Storage. No Console do Firebase (Storage > Rules), libere leitura e escrita na pasta /apk/.'
-              )
-            );
-            return;
-          }
-          if (
-            code === 'storage/bucket-not-found' ||
-            code === 'storage/object-not-found' ||
-            msg.includes('404') ||
-            msg.includes('not found')
-          ) {
-            reject(
-              new Error(
-                'O Firebase Storage ainda não foi ativado neste projeto Firebase. Acesse Console do Firebase > Build > Storage > Começar e depois tente subir o APK novamente.'
-              )
-            );
-            return;
-          }
-          if (code === 'storage/retry-limit-exceeded') {
-            reject(
-              new Error(
-                'Não foi possível enviar para o Firebase Storage (verifique sua internet ou se o Storage está ativado no Console do Firebase).'
-              )
-            );
-            return;
-          }
-          reject(new Error((err as any)?.message || 'Erro ao enviar arquivo APK para o Firebase Storage.'));
-        },
-        async () => {
-          try {
-            const downloadUrl = await getDownloadURL(task.snapshot.ref);
-            let deletedOldFiles = 0;
-            const deletedPaths = new Set<string>();
-
-            // 1. Delete previous apkUpdates/latest file explicitly
-            if (previousDownloadUrl) {
-              const prevPath = extractStoragePath(previousDownloadUrl);
-              if (prevPath && prevPath !== storagePath) {
-                if (await deleteStorageObjectSafe(prevPath)) {
-                  deletedPaths.add(prevPath);
-                  deletedOldFiles++;
-                }
-              } else if (!prevPath && previousDownloadUrl !== downloadUrl) {
-                if (await deleteStorageObjectSafe(previousDownloadUrl)) {
-                  deletedOldFiles++;
-                }
-              }
-            }
-
-            // 2. Clean all other files in apk/ so strictly 1 file stays in Firebase Storage
-            const normStoragePath = storagePath.replace(/^\/+/, '');
-            let remainingCloudFiles = 1;
-            try {
-              const folderRef = storageRef(storage, 'apk');
-              const listing = await listAll(folderRef);
-              await Promise.all(
-                listing.items.map(async itemRef => {
-                  const normItem = itemRef.fullPath.replace(/^\/+/, '');
-                  if (normItem !== normStoragePath && !deletedPaths.has(normItem)) {
-                    if (await deleteStorageObjectSafe(itemRef.fullPath)) {
-                      deletedPaths.add(normItem);
-                      deletedOldFiles++;
-                    }
-                  }
-                })
-              );
-
-              let verifyListing = await listAll(folderRef);
-              if (verifyListing.items.length > 1) {
-                await Promise.all(
-                  verifyListing.items.map(async itemRef => {
-                    const normItem = itemRef.fullPath.replace(/^\/+/, '');
-                    if (normItem !== normStoragePath) {
-                      if (await deleteStorageObjectSafe(itemRef.fullPath)) {
-                        deletedPaths.add(normItem);
-                        deletedOldFiles++;
-                      }
-                    }
-                  })
-                );
-                verifyListing = await listAll(folderRef);
-              }
-              remainingCloudFiles = verifyListing.items.length;
-            } catch {
-              // Storage list may be restricted; previous file path deletion still ran above
-            }
-
-            resolve({
-              downloadUrl,
-              fileName: file.name || 'app-release.apk',
-              fileSize: file.size,
-              storagePath,
-              deletedOldFiles,
-              remainingCloudFiles
-            });
-          } catch (urlErr: any) {
-            reject(new Error(urlErr?.message || 'APK enviado, mas não foi possível obter o link de download.'));
-          }
-        }
-      );
+    // Delete ALL previous cloud APK chunks so strictly 1 file stays in the cloud
+    const oldUploadIds = new Set<string>();
+    const existingChunksSnap = await getDocs(
+      query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(600))
+    );
+    const staleDocIds: string[] = [];
+    existingChunksSnap.forEach(d => {
+      const data = d.data() as ProfileUpdateRequest;
+      if (data.proposedName !== uploadId) {
+        staleDocIds.push(d.id);
+        if (data.proposedName) oldUploadIds.add(data.proposedName);
+      }
     });
-  },
 
-  async getApkCloudFiles(): Promise<{ count: number; files: string[] }> {
+    for (let i = 0; i < staleDocIds.length; i += 10) {
+      await Promise.all(
+        staleDocIds.slice(i, i + 10).map(id => deleteDoc(doc(db, 'profileUpdates', id)).catch(() => {}))
+      );
+    }
+
+    // Also try cleaning any legacy Firebase Storage apk/ objects silently if Storage exists
     try {
       const folderRef = storageRef(storage, 'apk');
       const listing = await listAll(folderRef);
+      if (listing.items.length > 0) {
+        await Promise.all(listing.items.map(item => deleteObject(item).catch(() => {})));
+      }
+    } catch {
+      // Firebase Storage not enabled; Firestore cloud chunks are primary
+    }
+
+    options.onProgress?.(95);
+
+    // Verify strictly 1 uploadId remains in cloud
+    const verifySnap = await getDocs(
+      query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(600))
+    );
+    const remainingIds = new Set<string>();
+    verifySnap.forEach(d => {
+      const data = d.data() as ProfileUpdateRequest;
+      if (data.proposedName) remainingIds.add(data.proposedName);
+    });
+    const remainingCloudFiles = remainingIds.size;
+
+    const downloadUrl = `https://tedevo-cloud.app/apk-cloud/${uploadId}/${encodeURIComponent(safeFileName)}`;
+    const autoVersion =
+      (options.version || '').trim().slice(0, 30) ||
+      `${now.getDate().toString().padStart(2, '0')}.${(now.getMonth() + 1).toString().padStart(2, '0')}`;
+
+    // Save apkUpdates/latest right away so closing the modal never loses the uploaded file record
+    await setDoc(doc(db, 'apkUpdates', 'latest'), {
+      id: uploadId,
+      version: autoVersion,
+      message: 'Nova versão do aplicativo TeDevo disponível na nuvem! Toque para baixar e atualizar.',
+      downloadUrl: downloadUrl.slice(0, 500),
+      publishedBy: ADMIN_APK_UPDATE_PHONE,
+      publishedAt: nowIso
+    });
+
+    options.onProgress?.(100);
+
+    return {
+      downloadUrl,
+      fileName: safeFileName,
+      fileSize: file.size,
+      storagePath: `apk-cloud/${uploadId}/${safeFileName}`,
+      deletedOldFiles: oldUploadIds.size,
+      remainingCloudFiles
+    };
+  },
+
+  async downloadCloudApk(
+    urlOrUploadId?: string | null,
+    onProgress?: (progressPercent: number) => void
+  ): Promise<{ fileName: string; fileSize: number; chunks: Uint8Array[]; totalChunks: number }> {
+    let targetUploadId = '';
+    if (urlOrUploadId) {
+      const m = urlOrUploadId.match(/\/apk-cloud\/([a-zA-Z0-9_\-]+)/);
+      if (m && m[1]) {
+        targetUploadId = m[1];
+      } else if (/^apk_[a-zA-Z0-9_\-]+$/.test(urlOrUploadId.trim())) {
+        targetUploadId = urlOrUploadId.trim();
+      }
+    }
+
+    onProgress?.(5);
+    const snap = await getDocs(
+      query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(600))
+    );
+
+    if (snap.empty) {
+      throw new Error('Nenhum arquivo .apk encontrado na nuvem no momento.');
+    }
+
+    const byUpload = new Map<string, ProfileUpdateRequest[]>();
+    snap.forEach(d => {
+      const item = d.data() as ProfileUpdateRequest;
+      const uid = item.proposedName || 'unknown';
+      const arr = byUpload.get(uid) || [];
+      arr.push(item);
+      byUpload.set(uid, arr);
+    });
+
+    let selectedList = targetUploadId ? byUpload.get(targetUploadId) : undefined;
+    if (!selectedList || selectedList.length === 0) {
+      // Fallback to most recent active uploadId in cloud
+      const sortedIds = Array.from(byUpload.keys()).sort((a, b) => b.localeCompare(a));
+      selectedList = sortedIds[0] ? byUpload.get(sortedIds[0]) : undefined;
+    }
+
+    if (!selectedList || selectedList.length === 0) {
+      throw new Error('Arquivo .apk não encontrado na nuvem.');
+    }
+
+    type ParsedChunk = {
+      index: number;
+      totalChunks: number;
+      fileSize: number;
+      fileName: string;
+      data: string;
+    };
+
+    const parsed: ParsedChunk[] = selectedList
+      .map(item => {
+        const parts = (item.proposedPixKey || '0:1:0').split(':');
+        return {
+          index: Number(parts[0]) || 0,
+          totalChunks: Number(parts[1]) || selectedList!.length,
+          fileSize: Number(parts[2]) || 0,
+          fileName: item.note || 'TeDevo.apk',
+          data: item.proposedAvatar || ''
+        };
+      })
+      .sort((a, b) => a.index - b.index);
+
+    const expectedTotal = parsed[0].totalChunks;
+    if (parsed.length < expectedTotal) {
+      throw new Error('Arquivo incompleto na nuvem. Peça ao administrador para reenviar o .apk.');
+    }
+
+    const chunks: Uint8Array[] = [];
+    for (let i = 0; i < parsed.length; i++) {
+      chunks.push(base64ToUint8Array(parsed[i].data));
+      const pct = Math.min(99, Math.max(10, Math.round(((i + 1) / parsed.length) * 100)));
+      onProgress?.(pct);
+    }
+
+    onProgress?.(100);
+    return {
+      fileName: parsed[0].fileName || 'TeDevo.apk',
+      fileSize: parsed[0].fileSize || chunks.reduce((acc, c) => acc + c.length, 0),
+      chunks,
+      totalChunks: parsed.length
+    };
+  },
+
+  async getApkCloudFiles(): Promise<{ count: number; files: string[]; latestUrl?: string }> {
+    try {
+      const [latestSnap, countSnap] = await Promise.all([
+        getDoc(doc(db, 'apkUpdates', 'latest')).catch(() => null),
+        getCountFromServer(
+          query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER))
+        ).catch(() => null)
+      ]);
+
+      const chunkCount = countSnap ? countSnap.data().count : 0;
+      const latestData = latestSnap?.exists() ? (latestSnap.data() as ApkUpdateInfo) : null;
+
+      if (latestData?.downloadUrl && latestData.downloadUrl.includes('/apk-cloud/') && chunkCount > 0) {
+        const urlParts = latestData.downloadUrl.split('/');
+        const decodedName = decodeURIComponent(urlParts[urlParts.length - 1] || 'TeDevo.apk');
+        return {
+          count: 1,
+          files: [decodedName],
+          latestUrl: latestData.downloadUrl
+        };
+      }
+
+      if (chunkCount > 0) {
+        const snap = await getDocs(
+          query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(600))
+        );
+        const ids = new Map<string, string>();
+        snap.forEach(d => {
+          const item = d.data() as ProfileUpdateRequest;
+          if (item.proposedName) {
+            ids.set(item.proposedName, item.note || 'TeDevo.apk');
+          }
+        });
+        const names = Array.from(ids.values());
+        const latestId = Array.from(ids.keys()).sort((a, b) => b.localeCompare(a))[0];
+        const latestName = latestId ? ids.get(latestId) || 'TeDevo.apk' : 'TeDevo.apk';
+        return {
+          count: ids.size,
+          files: names,
+          latestUrl: latestId
+            ? `https://tedevo-cloud.app/apk-cloud/${latestId}/${encodeURIComponent(latestName)}`
+            : latestData?.downloadUrl
+        };
+      }
+
       return {
-        count: listing.items.length,
-        files: listing.items.map(item => item.name)
+        count: latestData?.downloadUrl ? 1 : 0,
+        files: latestData?.downloadUrl ? ['TeDevo.apk'] : [],
+        latestUrl: latestData?.downloadUrl
       };
     } catch {
       return { count: -1, files: [] };
@@ -2681,18 +3222,6 @@ export const firebaseDbService = {
     let deletedNotifications = 0;
     let remainingCloudFiles = 0;
     let latestId: string | null = null;
-    const deletedPaths = new Set<string>();
-
-    const extractStoragePath = (url?: string): string | null => {
-      if (!url) return null;
-      try {
-        const match = url.match(/\/o\/([^?]+)/);
-        if (match && match[1]) return decodeURIComponent(match[1]);
-      } catch {
-        // Ignore parse failure
-      }
-      return null;
-    };
 
     try {
       const latestRef = doc(db, 'apkUpdates', 'latest');
@@ -2700,52 +3229,37 @@ export const firebaseDbService = {
       if (snap.exists()) {
         const data = snap.data() as ApkUpdateInfo;
         latestId = data.id || null;
-
-        if (data.downloadUrl && data.downloadUrl.includes('firebasestorage.googleapis.com')) {
-          const parsedPath = extractStoragePath(data.downloadUrl);
-          if (parsedPath) {
-            try {
-              await deleteObject(storageRef(storage, parsedPath));
-              deletedPaths.add(parsedPath);
-              deletedStorageFiles++;
-            } catch {
-              // File may already be deleted
-            }
-          } else {
-            try {
-              await deleteObject(storageRef(storage, data.downloadUrl));
-              deletedStorageFiles++;
-            } catch {
-              // Ignore
-            }
-          }
-        }
-
         await deleteDoc(latestRef);
       }
 
-      // Clean up any remaining APK files in the Firebase Storage apk/ folder
-      try {
-        const folderRef = storageRef(storage, 'apk');
-        const listing = await listAll(folderRef);
+      // Remove all APK chunks from Firestore
+      const chunksSnap = await getDocs(
+        query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(600))
+      );
+      const removedUploadIds = new Set<string>();
+      const chunkDocIds: string[] = [];
+      chunksSnap.forEach(d => {
+        const item = d.data() as ProfileUpdateRequest;
+        chunkDocIds.push(d.id);
+        if (item.proposedName) removedUploadIds.add(item.proposedName);
+      });
+
+      for (let i = 0; i < chunkDocIds.length; i += 10) {
         await Promise.all(
-          listing.items.map(async itemRef => {
-            if (!deletedPaths.has(itemRef.fullPath)) {
-              try {
-                await deleteObject(itemRef);
-                deletedPaths.add(itemRef.fullPath);
-                deletedStorageFiles++;
-              } catch {
-                // Ignore
-              }
-            }
-          })
+          chunkDocIds.slice(i, i + 10).map(id => deleteDoc(doc(db, 'profileUpdates', id)).catch(() => {}))
         );
-        const verifyListing = await listAll(folderRef);
-        remainingCloudFiles = verifyListing.items.length;
-      } catch {
-        // Storage may not be activated or folder empty
       }
+      deletedStorageFiles += Math.max(removedUploadIds.size, chunkDocIds.length > 0 ? 1 : 0);
+
+      const verifySnap = await getDocs(
+        query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(50))
+      );
+      const remIds = new Set<string>();
+      verifySnap.forEach(d => {
+        const item = d.data() as ProfileUpdateRequest;
+        if (item.proposedName) remIds.add(item.proposedName);
+      });
+      remainingCloudFiles = remIds.size;
 
       // Remove apk_update notifications from cloud so members don't see stale links
       try {

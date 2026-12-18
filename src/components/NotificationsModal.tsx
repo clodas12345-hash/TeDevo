@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { User, NotificationItem, ProfileUpdateRequest, PhoneChangeRequest, ApkUpdateInfo } from '../types';
 import { triggerApkDownload } from '../utils/apk';
 import { UserAvatar } from './UserAvatar';
-import { phonesMatch } from '../utils/phone';
-import { X, CheckCircle2, ArrowRight, Check, UserCheck, Phone, CloudDownload, Trash2 } from 'lucide-react';
+import { phonesMatch, isApkUpdateAdmin } from '../utils/phone';
+import { X, CheckCircle2, ArrowRight, Check, UserCheck, Phone, CloudDownload, Trash2, KeyRound } from 'lucide-react';
 
 const APP_LOGO = '/assets/aistudio/file_000000004a44820eaa9eab6433516e8e_3fa97a16.png';
 
@@ -30,6 +30,10 @@ interface NotificationsModalProps {
     action: 'accept' | 'reject',
     pinForReauth?: string
   ) => Promise<void>;
+  onApprovePinReset?: (
+    targetPhone: string,
+    notificationId: string
+  ) => Promise<{ success: boolean; memberName: string }>;
 }
 
 export function NotificationsModal({
@@ -46,7 +50,8 @@ export function NotificationsModal({
   onDeleteAllNotifications,
   onGoToDebts,
   onRespondProfileUpdate,
-  onRespondPhoneChange
+  onRespondPhoneChange,
+  onApprovePinReset
 }: NotificationsModalProps) {
   const myNotifs = notifications.filter(n => phonesMatch(n.recipientPhone, currentUser.phone));
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -57,6 +62,9 @@ export function NotificationsModal({
   const [reauthAction, setReauthAction] = useState<'accept' | 'reject'>('accept');
   const [reauthPin, setReauthPin] = useState('');
   const [actionError, setActionError] = useState('');
+  const [approvedPinIds, setApprovedPinIds] = useState<Record<string, string>>({});
+  const [downloadingNotifId, setDownloadingNotifId] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState(0);
 
   const handleDeleteOne = async (id: string) => {
     if (!onDeleteNotification) return;
@@ -143,6 +151,20 @@ export function NotificationsModal({
         setReauthAction(action);
       }
       setActionError(err.message || 'Erro ao responder troca de número.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleApprovePinReset = async (notifId: string, senderPhone: string) => {
+    if (!onApprovePinReset) return;
+    setBusyId(notifId);
+    setActionError('');
+    try {
+      const res = await onApprovePinReset(senderPhone, notifId);
+      setApprovedPinIds(prev => ({ ...prev, [notifId]: res.memberName }));
+    } catch (err: any) {
+      setActionError(err?.message || 'Erro ao liberar redefinição de senha.');
     } finally {
       setBusyId(null);
     }
@@ -309,14 +331,32 @@ export function NotificationsModal({
                   <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700/60 flex flex-wrap items-center justify-end gap-2">
                     <button
                       type="button"
-                      onClick={() => {
+                      disabled={downloadingNotifId === n.id}
+                      onClick={async () => {
                         onMarkRead(n.id);
-                        triggerApkDownload(n.actionUrl || apkUpdate?.downloadUrl);
+                        setDownloadingNotifId(n.id);
+                        setDownloadProgress(0);
+                        setActionError('');
+                        try {
+                          await triggerApkDownload(n.actionUrl || apkUpdate?.downloadUrl, pct => {
+                            setDownloadProgress(pct);
+                          });
+                        } catch (err: any) {
+                          setActionError(err?.message || 'Não foi possível baixar o APK.');
+                        } finally {
+                          setDownloadingNotifId(null);
+                        }
                       }}
-                      className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95"
+                      className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-60 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95"
                     >
                       <CloudDownload className="w-3.5 h-3.5" />
-                      <span>Baixar APK Direto</span>
+                      <span>
+                        {downloadingNotifId === n.id
+                          ? downloadProgress > 0
+                            ? `Baixando ${downloadProgress}%`
+                            : 'Baixando...'
+                          : 'Baixar APK Direto'}
+                      </span>
                     </button>
                   </div>
                 )}
@@ -343,6 +383,33 @@ export function NotificationsModal({
                     </button>
                   </div>
                 )}
+
+                {n.type === 'profile_update_request' &&
+                  n.relatedId?.startsWith('pin_reset_') &&
+                  isApkUpdateAdmin(currentUser.phone) && (
+                    <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700/60 flex flex-wrap items-center justify-end gap-2">
+                      {!n.read && !approvedPinIds[n.id] && onApprovePinReset ? (
+                        <button
+                          type="button"
+                          disabled={busyId === n.id}
+                          onClick={() => handleApprovePinReset(n.id, n.senderPhone)}
+                          className="min-h-[36px] px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-colors"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>{busyId === n.id ? 'Liberando...' : 'Liberar Nova Senha'}</span>
+                        </button>
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
+                          <Check className="w-3 h-3" />
+                          <span>
+                            {approvedPinIds[n.id]
+                              ? `Liberada para ${approvedPinIds[n.id]}`
+                              : 'Senha liberada para redefinição'}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                 {n.type === 'profile_update_request' && updateReq && (
                   <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700/60 space-y-3">

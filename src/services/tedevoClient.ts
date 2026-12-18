@@ -167,6 +167,77 @@ export const tedevoClient = {
     }
   },
 
+  async getPinRecoveryContext(phone: string) {
+    try {
+      const res = await firebaseDbService.getPinRecoveryContext(phone);
+      notifySyncStatus({ mode: 'cloud', lastError: null });
+      return res;
+    } catch (err) {
+      wrapCloudError(err);
+    }
+  },
+
+  async recoverPinWithVerification(payload: {
+    phone: string;
+    registeredName?: string;
+    pixOrContactHint?: string;
+    newPin: string;
+  }) {
+    try {
+      const res = await firebaseDbService.recoverPinWithVerification(payload);
+      notifySyncStatus({
+        mode: 'cloud',
+        lastError: null,
+        lastSyncedAt: new Date().toISOString()
+      });
+      return res;
+    } catch (err) {
+      wrapCloudError(err);
+    }
+  },
+
+  async requestPinResetFromAdmin(payload: { phone: string; requesterName?: string }) {
+    try {
+      const res = await firebaseDbService.requestPinResetFromAdmin(payload);
+      notifySyncStatus({ mode: 'cloud', lastError: null });
+      return res;
+    } catch (err) {
+      wrapCloudError(err);
+    }
+  },
+
+  async approvePinReset(payload: {
+    targetPhone: string;
+    adminPhone: string;
+    notificationId?: string;
+  }) {
+    try {
+      const res = await firebaseDbService.approvePinReset(payload);
+      notifySyncStatus({
+        mode: 'cloud',
+        lastError: null,
+        lastSyncedAt: new Date().toISOString()
+      });
+      return res;
+    } catch (err) {
+      wrapCloudError(err);
+    }
+  },
+
+  async changeOwnPin(payload: { phone: string; currentPin: string; newPin: string }) {
+    try {
+      const res = await firebaseDbService.changeOwnPin(payload);
+      notifySyncStatus({
+        mode: 'cloud',
+        lastError: null,
+        lastSyncedAt: new Date().toISOString()
+      });
+      return res;
+    } catch (err) {
+      wrapCloudError(err);
+    }
+  },
+
   logout() {
     // Session handled in React state + localStorage
   },
@@ -225,6 +296,7 @@ export const tedevoClient = {
     receiverPhone: string;
     amount: number;
     note?: string;
+    recordedByPhone?: string;
   }) {
     try {
       const res = await firebaseDbService.addPayment(payload);
@@ -458,8 +530,19 @@ export const tedevoClient = {
     }
   },
 
-  async getApkCloudFiles(): Promise<{ count: number; files: string[] }> {
+  async getApkCloudFiles(): Promise<{ count: number; files: string[]; latestUrl?: string }> {
     return firebaseDbService.getApkCloudFiles();
+  },
+
+  async downloadCloudApk(
+    urlOrUploadId?: string | null,
+    onProgress?: (progressPercent: number) => void
+  ): Promise<{ fileName: string; fileSize: number; chunks: Uint8Array[]; totalChunks: number }> {
+    try {
+      return await firebaseDbService.downloadCloudApk(urlOrUploadId, onProgress);
+    } catch (err) {
+      wrapCloudError(err);
+    }
   },
 
   async deleteApkUpdate(

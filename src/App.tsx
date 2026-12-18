@@ -922,6 +922,17 @@ export default function App() {
     return res;
   };
 
+  const handleApprovePinReset = async (targetPhone: string, notificationId?: string) => {
+    if (!currentUser) throw new Error('Usuário não conectado.');
+    const res = await tedevoClient.approvePinReset({
+      targetPhone,
+      adminPhone: currentUser.phone,
+      notificationId
+    });
+    await fetchData();
+    return res;
+  };
+
   if (!currentUser) {
     return <LoginModal onLogin={handleLogin} />;
   }
@@ -1130,6 +1141,7 @@ export default function App() {
           onGoToDebts={() => setActiveTab('debts')}
           onRespondProfileUpdate={handleRespondProfileUpdate}
           onRespondPhoneChange={handleRespondPhoneChange}
+          onApprovePinReset={handleApprovePinReset}
         />
       )}
 
@@ -1137,10 +1149,8 @@ export default function App() {
         <SettingsModal
           initialTab={settingsTab}
           currentUser={currentUser}
-          syncStatus={syncStatus}
-          isSyncing={isSyncing}
+          users={users}
           apkUpdate={apkUpdate}
-          sessionVerified={sessionVerified}
           autoReminderConfig={autoReminderConfigs.find(
             c => phonesMatch(c.creditorPhone, currentUser.phone)
           )}
@@ -1148,6 +1158,7 @@ export default function App() {
           onUploadApkFile={handleUploadApkFile}
           onPublishApkUpdate={handlePublishApkUpdate}
           onDeleteApkUpdate={handleDeleteApkUpdate}
+          onApprovePinReset={targetPhone => handleApprovePinReset(targetPhone)}
           onSaveAutoReminder={handleSaveAutoReminder}
           onActivatePush={handleRequestPushPermission}
           onTestPushBanner={title => {

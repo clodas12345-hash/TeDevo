@@ -1,18 +1,19 @@
 import { useState, useRef, useEffect } from 'react';
 import { User, ApkUpdateInfo, AutoReminderConfig } from '../types';
-import { SyncStatusInfo, tedevoClient } from '../services/tedevoClient';
-import { isApkUpdateAdmin } from '../utils/phone';
+import { tedevoClient } from '../services/tedevoClient';
+import { isApkUpdateAdmin, phonesMatch } from '../utils/phone';
 import {
   dispatchSystemNotification,
   getPushPermissionStatus,
   requestPushPermissionUnified
 } from '../services/nativeNotifications';
 import { pickDeviceContact } from '../services/nativeContacts';
+import { triggerApkDownload } from '../utils/apk';
 import {
   X,
   Settings,
   Cloud,
-  CloudOff,
+  CloudDownload,
   RefreshCw,
   Upload,
   Trash2,
@@ -31,7 +32,9 @@ import {
   Square,
   MapPin,
   Contact,
-  Phone
+  Phone,
+  KeyRound,
+  Lock
 } from 'lucide-react';
 
 export type SettingsTab = 'cloud' | 'reminders' | 'permissions';
@@ -44,10 +47,8 @@ interface ReminderResult {
 interface SettingsModalProps {
   initialTab?: SettingsTab;
   currentUser: User;
-  syncStatus?: SyncStatusInfo;
-  isSyncing?: boolean;
+  users?: User[];
   apkUpdate?: ApkUpdateInfo | null;
-  sessionVerified?: boolean;
   autoReminderConfig?: AutoReminderConfig;
   onManualSync?: () => Promise<void> | void;
   onUploadApkFile?: (
@@ -72,6 +73,7 @@ interface SettingsModalProps {
     deletedNotifications: number;
     remainingCloudFiles: number;
   }>;
+  onApprovePinReset?: (targetPhone: string) => Promise<{ success: boolean; memberName: string }>;
   onSaveAutoReminder?: (config: {
     enabled: boolean;
     frequencyHours: number;
@@ -92,14 +94,14 @@ const AUTO_APK_UPDATE_MESSAGE =
 export function SettingsModal({
   initialTab = 'cloud',
   currentUser,
-  syncStatus,
-  isSyncing = false,
+  users = [],
   apkUpdate,
   autoReminderConfig,
   onManualSync,
   onUploadApkFile,
   onPublishApkUpdate,
   onDeleteApkUpdate,
+  onApprovePinReset,
   onSaveAutoReminder,
   onActivatePush,
   onTestPushBanner,
@@ -107,11 +109,19 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const isAdmin = isApkUpdateAdmin(currentUser.phone);
-  const isCloudConnected = syncStatus?.mode === 'cloud';
 
-  // Cloud / Firebase test state
-  const [testingCloud, setTestingCloud] = useState(false);
-  const [cloudTestMsg, setCloudTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  // Own PIN change state
+  const [currentPinInput, setCurrentPinInput] = useState('');
+  const [newPinInput, setNewPinInput] = useState('');
+  const [confirmPinInput, setConfirmPinInput] = useState('');
+  const [changingPin, setChangingPin] = useState(false);
+  const [pinChangeFeedback, setPinChangeFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Admin member PIN reset state
+  const otherMembers = users.filter(u => !phonesMatch(u.phone, currentUser.phone));
+  const [selectedResetPhone, setSelectedResetPhone] = useState<string>('');
+  const [approvingReset, setApprovingReset] = useState(false);
+  const [adminResetFeedback, setAdminResetFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Admin APK upload / delete state (11953292570 only)
   const [apkFeedback, setApkFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -119,13 +129,20 @@ export function SettingsModal({
   const [uploadStage, setUploadStage] = useState<'uploading' | 'notifying' | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
-  const [cloudApkFiles, setCloudApkFiles] = useState<{ count: number; files: string[] } | null>(null);
+  const [cloudApkFiles, setCloudApkFiles] = useState<{
+    count: number;
+    files: string[];
+    latestUrl?: string;
+  } | null>(null);
+  const [checkingApk, setCheckingApk] = useState(false);
+  const [downloadingApk, setDownloadingApk] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState(0);
+  const [downloadFeedback, setDownloadFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmDeleteApk, setConfirmDeleteApk] = useState(false);
   const [deletingApk, setDeletingApk] = useState(false);
   const apkFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const refreshCloudApkFiles = async () => {
-    if (!isAdmin) return;
     const info = await tedevoClient.getApkCloudFiles();
     if (info.count >= 0) {
       setCloudApkFiles(info);
@@ -133,10 +150,38 @@ export function SettingsModal({
   };
 
   useEffect(() => {
-    if (isAdmin && activeTab === 'cloud') {
+    if (activeTab === 'cloud') {
       refreshCloudApkFiles().catch(() => {});
     }
-  }, [isAdmin, activeTab, apkUpdate?.id, apkUpdate?.publishedAt]);
+  }, [activeTab, apkUpdate?.id, apkUpdate?.publishedAt]);
+
+  const effectiveApkDownloadUrl = apkUpdate?.downloadUrl || cloudApkFiles?.latestUrl || '';
+
+  const handleDownloadApk = async () => {
+    if (!effectiveApkDownloadUrl || downloadingApk) return;
+    setDownloadingApk(true);
+    setDownloadProgress(0);
+    setDownloadFeedback(null);
+    try {
+      const res = await triggerApkDownload(effectiveApkDownloadUrl, pct => {
+        setDownloadProgress(pct);
+      });
+      setDownloadFeedback({
+        ok: true,
+        text:
+          res.method === 'native_saved'
+            ? `APK "${res.fileName}" salvo na pasta Downloads!`
+            : `Download iniciado: "${res.fileName}". Confira a barra de downloads.`
+      });
+    } catch (err: any) {
+      setDownloadFeedback({
+        ok: false,
+        text: err?.message || 'Não foi possível baixar o APK da nuvem.'
+      });
+    } finally {
+      setDownloadingApk(false);
+    }
+  };
 
   // Auto reminders state
   const [autoEnabled, setAutoEnabled] = useState<boolean>(Boolean(autoReminderConfig?.enabled));
@@ -215,26 +260,6 @@ export function SettingsModal({
     onClose();
   };
 
-  // Cloud handlers
-  const handleTestCloud = async () => {
-    setTestingCloud(true);
-    setCloudTestMsg(null);
-    try {
-      const result = await tedevoClient.testCloudConnection();
-      setCloudTestMsg({ ok: result.ok, text: result.message });
-      if (result.ok && onManualSync) {
-        await onManualSync();
-      }
-    } catch (err: any) {
-      setCloudTestMsg({
-        ok: false,
-        text: err?.message || 'Não foi possível conectar ao Firebase.'
-      });
-    } finally {
-      setTestingCloud(false);
-    }
-  };
-
   const handleApkFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -297,7 +322,7 @@ export function SettingsModal({
         ok: res.remainingCloudFiles === 0,
         text: `APK excluído da nuvem! ${
           res.deletedStorageFiles > 0
-            ? `${res.deletedStorageFiles} arquivo(s) removido(s) do Firebase Storage.`
+            ? `${res.deletedStorageFiles} arquivo(s) removido(s) da nuvem.`
             : 'Registro removido.'
         } ${
           res.remainingCloudFiles === 0
@@ -312,6 +337,64 @@ export function SettingsModal({
       });
     } finally {
       setDeletingApk(false);
+    }
+  };
+
+  const handleChangeOwnPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinChangeFeedback(null);
+    if (!currentPinInput.trim()) {
+      setPinChangeFeedback({ ok: false, text: 'Informe sua senha/PIN atual.' });
+      return;
+    }
+    if (newPinInput.trim().length < 4 || newPinInput.trim().length > 20) {
+      setPinChangeFeedback({ ok: false, text: 'A nova senha deve ter entre 4 e 20 caracteres.' });
+      return;
+    }
+    if (newPinInput.trim() !== confirmPinInput.trim()) {
+      setPinChangeFeedback({ ok: false, text: 'A confirmação da nova senha não confere.' });
+      return;
+    }
+
+    setChangingPin(true);
+    try {
+      await tedevoClient.changeOwnPin({
+        phone: currentUser.phone,
+        currentPin: currentPinInput.trim(),
+        newPin: newPinInput.trim()
+      });
+      setCurrentPinInput('');
+      setNewPinInput('');
+      setConfirmPinInput('');
+      setPinChangeFeedback({ ok: true, text: 'Sua senha/PIN foi alterada com sucesso!' });
+    } catch (err: any) {
+      setPinChangeFeedback({
+        ok: false,
+        text: err?.message || 'Não foi possível alterar sua senha/PIN.'
+      });
+    } finally {
+      setChangingPin(false);
+    }
+  };
+
+  const handleAdminUnlockMemberPin = async () => {
+    if (!onApprovePinReset || !selectedResetPhone) return;
+    setApprovingReset(true);
+    setAdminResetFeedback(null);
+    try {
+      const res = await onApprovePinReset(selectedResetPhone);
+      setAdminResetFeedback({
+        ok: true,
+        text: `Senha liberada para ${res.memberName}! No próximo acesso, essa pessoa poderá definir uma nova senha.`
+      });
+      setSelectedResetPhone('');
+    } catch (err: any) {
+      setAdminResetFeedback({
+        ok: false,
+        text: err?.message || 'Não foi possível liberar a senha deste membro.'
+      });
+    } finally {
+      setApprovingReset(false);
     }
   };
 
@@ -603,7 +686,7 @@ export function SettingsModal({
                   Configurações
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Nuvem Firebase, lembretes automáticos e permissões do aparelho.
+                  Aplicativo (.APK), segurança, lembretes automáticos e permissões do aparelho.
                 </p>
               </div>
             </div>
@@ -672,55 +755,86 @@ export function SettingsModal({
           {/* TAB 1: NUVEM */}
           {activeTab === 'cloud' && (
             <>
-              {/* Firebase Sync Status */}
-              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 space-y-3">
+              {/* Member APK Download Card (visible to ALL members in Settings -> Nuvem) */}
+              <div className="p-4 rounded-2xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/30 space-y-2.5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-3">
-                    <div
-                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                        isCloudConnected
-                          ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
-                          : 'bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400'
-                      }`}
-                    >
-                      {isCloudConnected ? <Cloud className="w-5 h-5" /> : <CloudOff className="w-5 h-5" />}
+                    <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                      <CloudDownload className="w-5 h-5" />
                     </div>
                     <div>
-                      <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                        {isCloudConnected
-                          ? 'Firebase Nuvem Conectado'
-                          : 'Firebase Nuvem Desconectado'}
+                      <h4 className="text-xs sm:text-sm font-bold text-indigo-950 dark:text-indigo-100">
+                        Baixar Aplicativo (.APK)
                       </h4>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        {isCloudConnected
-                          ? 'Seus dados sincronizam automaticamente em tempo real entre aparelhos.'
-                          : syncStatus?.lastError ||
-                            'Verifique sua conexão com a internet para retomar a sincronização.'}
+                      <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5">
+                        {effectiveApkDownloadUrl
+                          ? apkUpdate?.publishedAt
+                            ? `Versão disponível na nuvem (enviada em ${new Date(
+                                apkUpdate.publishedAt
+                              ).toLocaleDateString('pt-BR')}).`
+                            : 'Arquivo .apk disponível para download direto pela nuvem.'
+                          : 'Nenhum arquivo .apk disponível na nuvem no momento.'}
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={testingCloud || isSyncing}
-                    onClick={handleTestCloud}
-                    className="px-3.5 py-2 bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${testingCloud || isSyncing ? 'animate-spin' : ''}`}
-                    />
-                    <span>{testingCloud ? 'Testando...' : 'Testar & Sincronizar'}</span>
-                  </button>
+
+                  {effectiveApkDownloadUrl ? (
+                    <button
+                      type="button"
+                      disabled={downloadingApk}
+                      onClick={handleDownloadApk}
+                      className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-60 text-white rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-95 shrink-0"
+                    >
+                      <CloudDownload className="w-3.5 h-3.5" />
+                      <span>
+                        {downloadingApk
+                          ? downloadProgress > 0
+                            ? `Baixando ${downloadProgress}%`
+                            : 'Baixando...'
+                          : 'Baixar APK'}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={checkingApk}
+                      onClick={async () => {
+                        setCheckingApk(true);
+                        try {
+                          await refreshCloudApkFiles();
+                          if (onManualSync) await onManualSync();
+                        } finally {
+                          setCheckingApk(false);
+                        }
+                      }}
+                      className="px-3.5 py-2 bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${checkingApk ? 'animate-spin' : ''}`} />
+                      <span>{checkingApk ? 'Verificando...' : 'Verificar'}</span>
+                    </button>
+                  )}
                 </div>
 
-                {cloudTestMsg && (
+                {downloadingApk && (
+                  <div className="space-y-1">
+                    <div className="w-full h-1.5 bg-indigo-100 dark:bg-indigo-900/50 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-indigo-600 transition-all duration-200"
+                        style={{ width: `${downloadProgress}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {downloadFeedback && (
                   <p
                     className={`text-xs font-medium ${
-                      cloudTestMsg.ok
-                        ? 'text-emerald-600 dark:text-emerald-400'
+                      downloadFeedback.ok
+                        ? 'text-indigo-700 dark:text-indigo-300'
                         : 'text-rose-600 dark:text-rose-400'
                     }`}
                   >
-                    {cloudTestMsg.text}
+                    {downloadFeedback.text}
                   </p>
                 )}
               </div>
@@ -742,7 +856,7 @@ export function SettingsModal({
                     </div>
                     <div>
                       <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                        Subir APK para o Firebase (Admin)
+                        Subir APK para a Nuvem (Admin)
                       </h4>
                       <p className="text-[11px] text-slate-500">
                         Ao subir um novo .apk, o arquivo anterior é excluído da nuvem (ficando apenas 1 arquivo) e todos os membros são notificados automaticamente.
@@ -755,7 +869,7 @@ export function SettingsModal({
                       <div className="flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-200">
                         <FileArchive className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                         <div>
-                          <span className="font-bold">Arquivo .APK no Firebase Storage</span>
+                          <span className="font-bold">Arquivo .APK na Nuvem</span>
                           <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
                             {cloudApkFiles && cloudApkFiles.count > 0
                               ? cloudApkFiles.count === 1
@@ -821,7 +935,7 @@ export function SettingsModal({
                         <p className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 text-right">
                           {uploadStage === 'notifying'
                             ? 'Limpando arquivo antigo e enviando notificação automática...'
-                            : `${uploadProgress}% concluído`}
+                            : `${uploadProgress}% concluído — não feche esta tela até concluir`}
                         </p>
                       </div>
                     )}
@@ -863,6 +977,146 @@ export function SettingsModal({
                       }`}
                     >
                       {apkFeedback.text}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Segurança / Alterar Minha Senha (PIN) */}
+              <form
+                onSubmit={handleChangeOwnPin}
+                className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3"
+              >
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                    <Lock className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                      Segurança / Trocar Minha Senha (PIN)
+                    </h4>
+                    <p className="text-[11px] text-slate-500">
+                      Atualize sua senha de acesso quando desejar.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Senha Atual
+                    </label>
+                    <input
+                      type="password"
+                      maxLength={20}
+                      placeholder="••••"
+                      value={currentPinInput}
+                      onChange={e => setCurrentPinInput(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white tracking-widest focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Nova Senha
+                    </label>
+                    <input
+                      type="password"
+                      maxLength={20}
+                      placeholder="Mín. 4 dígitos"
+                      value={newPinInput}
+                      onChange={e => setNewPinInput(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white tracking-widest focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Confirmar Nova
+                    </label>
+                    <input
+                      type="password"
+                      maxLength={20}
+                      placeholder="Repita a senha"
+                      value={confirmPinInput}
+                      onChange={e => setConfirmPinInput(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white tracking-widest focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                </div>
+
+                {pinChangeFeedback && (
+                  <p
+                    className={`text-xs font-medium ${
+                      pinChangeFeedback.ok
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {pinChangeFeedback.text}
+                  </p>
+                )}
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={changingPin}
+                    className="px-4 py-2 bg-slate-900 dark:bg-amber-600 hover:bg-slate-800 dark:hover:bg-amber-700 disabled:opacity-60 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>{changingPin ? 'Salvando...' : 'Atualizar Minha Senha'}</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Admin Member PIN Unlock (11 95329-2570 only) */}
+              {isAdmin && onApprovePinReset && otherMembers.length > 0 && (
+                <div className="p-4 rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/50 dark:bg-amber-950/20 space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-amber-600 text-white flex items-center justify-center shrink-0">
+                      <KeyRound className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                        Liberar Redefinição de Senha de Membro (Admin)
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        Se algum membro esqueceu o PIN, libere a conta para ele cadastrar uma nova senha ao entrar.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                    <select
+                      value={selectedResetPhone}
+                      onChange={e => setSelectedResetPhone(e.target.value)}
+                      className="flex-1 px-3 py-2.5 bg-white dark:bg-slate-800 border border-amber-200 dark:border-amber-700 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    >
+                      <option value="">Selecione um membro...</option>
+                      {otherMembers.map(m => (
+                        <option key={m.id} value={m.phone}>
+                          {m.name} ({m.phone})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!selectedResetPhone || approvingReset}
+                      onClick={handleAdminUnlockMemberPin}
+                      className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 shadow-sm"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>{approvingReset ? 'Liberando...' : 'Liberar Nova Senha'}</span>
+                    </button>
+                  </div>
+
+                  {adminResetFeedback && (
+                    <p
+                      className={`text-xs font-medium ${
+                        adminResetFeedback.ok
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {adminResetFeedback.text}
                     </p>
                   )}
                 </div>
