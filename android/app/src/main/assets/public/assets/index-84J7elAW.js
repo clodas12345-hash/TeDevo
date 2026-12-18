@@ -12045,7 +12045,7 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // node_modules/@capacitor/app/dist/esm/index.js
-var App$1 = registerPlugin("App", { web: () => __vitePreload(() => import("./web-Dmf24E5i.js").then((m) => new m.AppWeb()), []) });
+var App$1 = registerPlugin("App", { web: () => __vitePreload(() => import("./web-CGuZzhRg.js").then((m) => new m.AppWeb()), []) });
 // node_modules/lucide-react/dist/esm/shared/src/utils.js
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -52448,7 +52448,7 @@ var firebaseRuntimeConfig = {
 	apiKey: firebaseConfig.apiKey || ""
 };
 var APK_CHUNK_SENDER = "0000000000";
-var APK_RAW_CHUNK_BYTES = 337920;
+var APK_RAW_CHUNK_BYTES = 253952;
 function firestoreRestDocUrl(collectionName, docId) {
 	const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseRuntimeConfig.projectId)}/databases/${encodeURIComponent(firebaseRuntimeConfig.databaseId)}/documents/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
 	return firebaseRuntimeConfig.apiKey ? `${base}?key=${encodeURIComponent(firebaseRuntimeConfig.apiKey)}` : base;

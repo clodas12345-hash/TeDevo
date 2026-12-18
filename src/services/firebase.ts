@@ -83,7 +83,7 @@ export const firebaseRuntimeConfig = {
 };
 
 const APK_CHUNK_SENDER = '0000000000';
-const APK_RAW_CHUNK_BYTES = 330 * 1024; // 330 KB per chunk (~451 KB base64, strictly under 500,000 rule limit & max throughput)
+const APK_RAW_CHUNK_BYTES = 248 * 1024; // 248 KB per chunk (~338,604 chars base64, strictly under 350,000 Firestore rule limit)
 
 function firestoreRestDocUrl(collectionName: string, docId: string): string {
   const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
