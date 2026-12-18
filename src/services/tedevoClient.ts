@@ -537,7 +537,13 @@ export const tedevoClient = {
   async downloadCloudApk(
     urlOrUploadId?: string | null,
     onProgress?: (progressPercent: number) => void
-  ): Promise<{ fileName: string; fileSize: number; chunks: Uint8Array[]; totalChunks: number }> {
+  ): Promise<{
+    fileName: string;
+    fileSize: number;
+    chunks: Uint8Array[];
+    base64Chunks?: string[];
+    totalChunks: number;
+  }> {
     try {
       return await firebaseDbService.downloadCloudApk(urlOrUploadId, onProgress);
     } catch (err) {

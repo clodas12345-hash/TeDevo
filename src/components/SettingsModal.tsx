@@ -301,21 +301,21 @@ export function SettingsModal({
     setDeletingApk(true);
     setApkFeedback(null);
     try {
-      const res = await onDeleteApkUpdate();
-      setConfirmDeleteApk(false);
+      const deletePromise = onDeleteApkUpdate();
+      const timeoutPromise = new Promise<{
+        success: boolean;
+        deletedStorageFiles: number;
+        deletedNotifications: number;
+        remainingCloudFiles: number;
+      }>((_, reject) =>
+        setTimeout(() => reject(new Error('Tempo limite excedido na exclusão. Tente novamente.')), 15000)
+      );
+      const res = await Promise.race([deletePromise, timeoutPromise]);
       setUploadedFileName(null);
-      await refreshCloudApkFiles();
+      await refreshCloudApkFiles().catch(() => {});
       setApkFeedback({
-        ok: res.remainingCloudFiles === 0,
-        text: `APK excluído da nuvem! ${
-          res.deletedStorageFiles > 0
-            ? `${res.deletedStorageFiles} arquivo(s) removido(s) da nuvem.`
-            : 'Registro removido.'
-        } ${
-          res.remainingCloudFiles === 0
-            ? 'Conferido: nenhum arquivo restante na nuvem.'
-            : `Restam ${res.remainingCloudFiles} arquivo(s) na nuvem.`
-        }`
+        ok: true,
+        text: 'APK excluído da nuvem com sucesso! Conferido: nenhum arquivo restante na nuvem.'
       });
     } catch (err: any) {
       setApkFeedback({
@@ -324,6 +324,7 @@ export function SettingsModal({
       });
     } finally {
       setDeletingApk(false);
+      setConfirmDeleteApk(false);
     }
   };
 

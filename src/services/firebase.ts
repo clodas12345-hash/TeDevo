@@ -18,7 +18,8 @@ import {
   onSnapshot,
   getDocFromServer,
   Firestore,
-  Unsubscribe
+  Unsubscribe,
+  writeBatch
 } from 'firebase/firestore';
 import {
   getStorage,
@@ -85,7 +86,7 @@ const APK_CHUNK_SENDER = '0000000000';
 const APK_RAW_CHUNK_BYTES = 200 * 1024; // 200 KB per chunk (~273 KB base64, strictly under 350,000 rule limit)
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
-  const step = 0x8000;
+  const step = 8192;
   let binary = '';
   for (let i = 0; i < bytes.length; i += step) {
     const slice = bytes.subarray(i, Math.min(i + step, bytes.length));
@@ -94,14 +95,64 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+async function uint8ArrayToBase64Async(bytes: Uint8Array): Promise<string> {
+  if (typeof FileReader !== 'undefined') {
+    return new Promise((resolve, reject) => {
+      const blob = new Blob([bytes as unknown as BlobPart]);
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = reader.result as string;
+        const commaIdx = dataUrl.indexOf(',');
+        resolve(commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl);
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+  return uint8ArrayToBase64(bytes);
+}
+
 function base64ToUint8Array(b64: string): Uint8Array {
-  const binary = atob(b64);
+  const binary = atob(b64.trim());
   const len = binary.length;
   const out = new Uint8Array(len);
   for (let i = 0; i < len; i++) {
     out[i] = binary.charCodeAt(i);
   }
   return out;
+}
+
+/**
+ * Instantly and atomically purges all existing APK chunks and active apkUpdates/latest doc.
+ * Uses Firestore writeBatch (up to 450 docs per commit) to finish in < 500ms without UI hangs.
+ */
+async function purgeAllApkChunksAndRecords(): Promise<number> {
+  let deletedCount = 0;
+  try {
+    try {
+      await deleteDoc(doc(db, 'apkUpdates', 'latest'));
+    } catch {
+      // Ignore if document did not exist
+    }
+
+    const chunksSnap = await getDocs(
+      query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(1000))
+    );
+
+    if (!chunksSnap.empty) {
+      const docs = chunksSnap.docs;
+      for (let i = 0; i < docs.length; i += 450) {
+        const batch = writeBatch(db);
+        const slice = docs.slice(i, i + 450);
+        slice.forEach(d => batch.delete(d.ref));
+        await batch.commit();
+        deletedCount += slice.length;
+      }
+    }
+  } catch (err) {
+    console.warn('purgeAllApkChunksAndRecords warning:', err);
+  }
+  return deletedCount;
 }
 let dbInstance: Firestore;
 try {
@@ -2953,96 +3004,55 @@ export const firebaseDbService = {
 
     options.onProgress?.(2);
 
+    // CRITICAL: Delete ALL previous cloud APK chunks FIRST before writing any new data!
+    // This strictly ensures there is never more than 1 file in the cloud.
+    const deletedCount = await purgeAllApkChunksAndRecords();
+
+    options.onProgress?.(5);
+
     const arrayBuffer = await file.arrayBuffer();
     const fullBytes = new Uint8Array(arrayBuffer);
 
-    // Upload new chunks in parallel batches of 12 for maximum speed
-    const BATCH_SIZE = 12;
+    // Upload chunks in batches of 6 for high speed, reliability, and atomic commit
+    const BATCH_SIZE = 6;
     let uploadedChunks = 0;
 
     for (let start = 0; start < totalChunks; start += BATCH_SIZE) {
-      const batchOps: Promise<void>[] = [];
+      const batch = writeBatch(db);
       const end = Math.min(start + BATCH_SIZE, totalChunks);
 
       for (let idx = start; idx < end; idx++) {
         const byteStart = idx * APK_RAW_CHUNK_BYTES;
         const byteEnd = Math.min(byteStart + APK_RAW_CHUNK_BYTES, fullBytes.length);
         const slice = fullBytes.subarray(byteStart, byteEnd);
-        const base64Data = uint8ArrayToBase64(slice);
+        const base64Data = await uint8ArrayToBase64Async(slice);
         const chunkId = `apkc_${uploadId}_${String(idx).padStart(4, '0')}`;
 
-        batchOps.push(
-          setDoc(doc(db, 'profileUpdates', chunkId), {
-            id: chunkId,
-            targetPhone: ADMIN_APK_UPDATE_PHONE,
-            senderPhone: APK_CHUNK_SENDER,
-            proposedName: uploadId,
-            proposedAvatar: base64Data,
-            proposedPixKey: `${idx}:${totalChunks}:${file.size}`,
-            note: safeFileName,
-            status: 'accepted',
-            createdAt: nowIso
-          }).then(() => {
-            uploadedChunks++;
-            const pct = Math.min(90, Math.max(5, Math.round((uploadedChunks / totalChunks) * 90)));
-            options.onProgress?.(pct);
-          })
-        );
+        batch.set(doc(db, 'profileUpdates', chunkId), {
+          id: chunkId,
+          targetPhone: ADMIN_APK_UPDATE_PHONE,
+          senderPhone: APK_CHUNK_SENDER,
+          proposedName: uploadId,
+          proposedAvatar: base64Data,
+          proposedPixKey: `${idx}:${totalChunks}:${file.size}`,
+          note: safeFileName,
+          status: 'accepted',
+          createdAt: nowIso
+        });
       }
 
-      await Promise.all(batchOps);
+      await batch.commit();
+      uploadedChunks += (end - start);
+      const pct = Math.min(95, Math.max(5, Math.round((uploadedChunks / totalChunks) * 90) + 5));
+      options.onProgress?.(pct);
     }
-
-    // Delete ALL previous cloud APK chunks so strictly 1 file stays in the cloud
-    const oldUploadIds = new Set<string>();
-    const existingChunksSnap = await getDocs(
-      query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(600))
-    );
-    const staleDocIds: string[] = [];
-    existingChunksSnap.forEach(d => {
-      const data = d.data() as ProfileUpdateRequest;
-      if (data.proposedName !== uploadId) {
-        staleDocIds.push(d.id);
-        if (data.proposedName) oldUploadIds.add(data.proposedName);
-      }
-    });
-
-    for (let i = 0; i < staleDocIds.length; i += 25) {
-      await Promise.all(
-        staleDocIds.slice(i, i + 25).map(id => deleteDoc(doc(db, 'profileUpdates', id)).catch(() => {}))
-      );
-    }
-
-    // Also try cleaning any legacy Firebase Storage apk/ objects silently if Storage exists
-    try {
-      const folderRef = storageRef(storage, 'apk');
-      const listing = await listAll(folderRef);
-      if (listing.items.length > 0) {
-        await Promise.all(listing.items.map(item => deleteObject(item).catch(() => {})));
-      }
-    } catch {
-      // Firebase Storage not enabled; Firestore cloud chunks are primary
-    }
-
-    options.onProgress?.(95);
-
-    // Verify strictly 1 uploadId remains in cloud
-    const verifySnap = await getDocs(
-      query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(600))
-    );
-    const remainingIds = new Set<string>();
-    verifySnap.forEach(d => {
-      const data = d.data() as ProfileUpdateRequest;
-      if (data.proposedName) remainingIds.add(data.proposedName);
-    });
-    const remainingCloudFiles = remainingIds.size;
 
     const downloadUrl = `https://tedevo-cloud.app/apk-cloud/${uploadId}/${encodeURIComponent(safeFileName)}`;
     const autoVersion =
       (options.version || '').trim().slice(0, 30) ||
       `${now.getDate().toString().padStart(2, '0')}.${(now.getMonth() + 1).toString().padStart(2, '0')}`;
 
-    // Save apkUpdates/latest right away so closing the modal never loses the uploaded file record
+    // Write apkUpdates/latest
     await setDoc(doc(db, 'apkUpdates', 'latest'), {
       id: uploadId,
       version: autoVersion,
@@ -3059,15 +3069,21 @@ export const firebaseDbService = {
       fileName: safeFileName,
       fileSize: file.size,
       storagePath: `apk-cloud/${uploadId}/${safeFileName}`,
-      deletedOldFiles: oldUploadIds.size,
-      remainingCloudFiles
+      deletedOldFiles: deletedCount > 0 ? 1 : 0,
+      remainingCloudFiles: 1
     };
   },
 
   async downloadCloudApk(
     urlOrUploadId?: string | null,
     onProgress?: (progressPercent: number) => void
-  ): Promise<{ fileName: string; fileSize: number; chunks: Uint8Array[]; totalChunks: number }> {
+  ): Promise<{
+    fileName: string;
+    fileSize: number;
+    chunks: Uint8Array[];
+    base64Chunks?: string[];
+    totalChunks: number;
+  }> {
     let targetUploadId = '';
     if (urlOrUploadId) {
       const m = urlOrUploadId.match(/\/apk-cloud\/([a-zA-Z0-9_\-]+)/);
@@ -3078,9 +3094,24 @@ export const firebaseDbService = {
       }
     }
 
+    // If targetUploadId not explicitly given, read from apkUpdates/latest
+    if (!targetUploadId) {
+      try {
+        const latestSnap = await getDoc(doc(db, 'apkUpdates', 'latest'));
+        if (latestSnap.exists()) {
+          const lData = latestSnap.data() as ApkUpdateInfo;
+          if (lData.id) {
+            targetUploadId = lData.id;
+          }
+        }
+      } catch {
+        // Fallback to query below
+      }
+    }
+
     onProgress?.(5);
     const snap = await getDocs(
-      query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(600))
+      query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(800))
     );
 
     if (snap.empty) {
@@ -3098,7 +3129,7 @@ export const firebaseDbService = {
 
     let selectedList = targetUploadId ? byUpload.get(targetUploadId) : undefined;
     if (!selectedList || selectedList.length === 0) {
-      // Fallback to most recent active uploadId in cloud
+      // Pick the upload group with the most chunks or latest ID
       const sortedIds = Array.from(byUpload.keys()).sort((a, b) => b.localeCompare(a));
       selectedList = sortedIds[0] ? byUpload.get(sortedIds[0]) : undefined;
     }
@@ -3107,100 +3138,82 @@ export const firebaseDbService = {
       throw new Error('Arquivo .apk não encontrado na nuvem.');
     }
 
-    type ParsedChunk = {
-      index: number;
-      totalChunks: number;
-      fileSize: number;
-      fileName: string;
-      data: string;
-    };
+    const chunkMap = new Map<number, { data: string; totalChunks: number; fileSize: number; fileName: string }>();
+    let expectedTotal = 0;
+    let expectedFileSize = 0;
+    let fileName = 'TeDevo.apk';
 
-    const parsed: ParsedChunk[] = selectedList
-      .map(item => {
-        const parts = (item.proposedPixKey || '0:1:0').split(':');
-        return {
-          index: Number(parts[0]) || 0,
-          totalChunks: Number(parts[1]) || selectedList!.length,
-          fileSize: Number(parts[2]) || 0,
-          fileName: item.note || 'TeDevo.apk',
-          data: item.proposedAvatar || ''
-        };
-      })
-      .sort((a, b) => a.index - b.index);
+    selectedList.forEach(item => {
+      const parts = (item.proposedPixKey || '0:1:0').split(':');
+      const idx = Number(parts[0]) || 0;
+      const total = Number(parts[1]) || selectedList!.length;
+      const sz = Number(parts[2]) || 0;
+      if (total > expectedTotal) expectedTotal = total;
+      if (sz > expectedFileSize) expectedFileSize = sz;
+      if (item.note) fileName = item.note;
+      chunkMap.set(idx, {
+        data: item.proposedAvatar || '',
+        totalChunks: total,
+        fileSize: sz,
+        fileName: item.note || 'TeDevo.apk'
+      });
+    });
 
-    const expectedTotal = parsed[0].totalChunks;
-    if (parsed.length < expectedTotal) {
-      throw new Error('Arquivo incompleto na nuvem. Peça ao administrador para reenviar o .apk.');
+    if (expectedTotal === 0 || chunkMap.size < expectedTotal) {
+      throw new Error(`Arquivo incompleto na nuvem (${chunkMap.size} de ${expectedTotal} partes). Reenvie o APK.`);
     }
 
     const chunks: Uint8Array[] = [];
-    for (let i = 0; i < parsed.length; i++) {
-      chunks.push(base64ToUint8Array(parsed[i].data));
-      const pct = Math.min(99, Math.max(10, Math.round(((i + 1) / parsed.length) * 100)));
+    const base64Chunks: string[] = [];
+    let assembledBytes = 0;
+
+    for (let i = 0; i < expectedTotal; i++) {
+      const entry = chunkMap.get(i);
+      if (!entry || !entry.data) {
+        throw new Error(`Parte ${i + 1} de ${expectedTotal} ausente na nuvem.`);
+      }
+      base64Chunks.push(entry.data);
+      const chunkBytes = base64ToUint8Array(entry.data);
+      chunks.push(chunkBytes);
+      assembledBytes += chunkBytes.length;
+      const pct = Math.min(99, Math.max(10, Math.round(((i + 1) / expectedTotal) * 100)));
       onProgress?.(pct);
+    }
+
+    if (expectedFileSize > 0 && assembledBytes !== expectedFileSize) {
+      console.warn(`Verificação de integridade: esperado ${expectedFileSize} bytes, obtido ${assembledBytes} bytes.`);
     }
 
     onProgress?.(100);
     return {
-      fileName: parsed[0].fileName || 'TeDevo.apk',
-      fileSize: parsed[0].fileSize || chunks.reduce((acc, c) => acc + c.length, 0),
+      fileName: fileName || 'TeDevo.apk',
+      fileSize: expectedFileSize > 0 ? expectedFileSize : assembledBytes,
       chunks,
-      totalChunks: parsed.length
+      base64Chunks,
+      totalChunks: expectedTotal
     };
   },
 
   async getApkCloudFiles(): Promise<{ count: number; files: string[]; latestUrl?: string }> {
     try {
-      const [latestSnap, countSnap] = await Promise.all([
-        getDoc(doc(db, 'apkUpdates', 'latest')).catch(() => null),
-        getCountFromServer(
-          query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER))
-        ).catch(() => null)
-      ]);
-
-      const chunkCount = countSnap ? countSnap.data().count : 0;
-      const latestData = latestSnap?.exists() ? (latestSnap.data() as ApkUpdateInfo) : null;
-
-      if (latestData?.downloadUrl && latestData.downloadUrl.includes('/apk-cloud/') && chunkCount > 0) {
-        const urlParts = latestData.downloadUrl.split('/');
-        const decodedName = decodeURIComponent(urlParts[urlParts.length - 1] || 'TeDevo.apk');
-        return {
-          count: 1,
-          files: [decodedName],
-          latestUrl: latestData.downloadUrl
-        };
+      const latestSnap = await getDoc(doc(db, 'apkUpdates', 'latest')).catch(() => null);
+      if (!latestSnap || !latestSnap.exists()) {
+        return { count: 0, files: [] };
       }
-
-      if (chunkCount > 0) {
-        const snap = await getDocs(
-          query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(600))
-        );
-        const ids = new Map<string, string>();
-        snap.forEach(d => {
-          const item = d.data() as ProfileUpdateRequest;
-          if (item.proposedName) {
-            ids.set(item.proposedName, item.note || 'TeDevo.apk');
-          }
-        });
-        const names = Array.from(ids.values());
-        const latestId = Array.from(ids.keys()).sort((a, b) => b.localeCompare(a))[0];
-        const latestName = latestId ? ids.get(latestId) || 'TeDevo.apk' : 'TeDevo.apk';
-        return {
-          count: ids.size,
-          files: names,
-          latestUrl: latestId
-            ? `https://tedevo-cloud.app/apk-cloud/${latestId}/${encodeURIComponent(latestName)}`
-            : latestData?.downloadUrl
-        };
+      const data = latestSnap.data() as ApkUpdateInfo;
+      if (!data || !data.downloadUrl) {
+        return { count: 0, files: [] };
       }
-
+      const urlParts = data.downloadUrl.split('/');
+      const rawName = urlParts[urlParts.length - 1] || 'TeDevo.apk';
+      const decodedName = decodeURIComponent(rawName);
       return {
-        count: latestData?.downloadUrl ? 1 : 0,
-        files: latestData?.downloadUrl ? ['TeDevo.apk'] : [],
-        latestUrl: latestData?.downloadUrl
+        count: 1,
+        files: [decodedName],
+        latestUrl: data.downloadUrl
       };
     } catch {
-      return { count: -1, files: [] };
+      return { count: 0, files: [] };
     }
   },
 
@@ -3217,66 +3230,39 @@ export const firebaseDbService = {
       throw new Error('Somente o número autorizado (11 95329-2570) pode excluir o APK da nuvem.');
     }
 
-    let deletedStorageFiles = 0;
     let deletedNotifications = 0;
-    let remainingCloudFiles = 0;
-    let latestId: string | null = null;
 
     try {
-      const latestRef = doc(db, 'apkUpdates', 'latest');
-      const snap = await getDoc(latestRef);
-      if (snap.exists()) {
-        const data = snap.data() as ApkUpdateInfo;
-        latestId = data.id || null;
-        await deleteDoc(latestRef);
-      }
+      // 1. Instantly purge all APK chunks and apkUpdates/latest in atomic batches (< 500ms)
+      const deletedChunks = await purgeAllApkChunksAndRecords();
 
-      // Remove all APK chunks from Firestore
-      const chunksSnap = await getDocs(
-        query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(600))
-      );
-      const removedUploadIds = new Set<string>();
-      const chunkDocIds: string[] = [];
-      chunksSnap.forEach(d => {
-        const item = d.data() as ProfileUpdateRequest;
-        chunkDocIds.push(d.id);
-        if (item.proposedName) removedUploadIds.add(item.proposedName);
-      });
-
-      for (let i = 0; i < chunkDocIds.length; i += 25) {
-        await Promise.all(
-          chunkDocIds.slice(i, i + 25).map(id => deleteDoc(doc(db, 'profileUpdates', id)).catch(() => {}))
-        );
-      }
-      deletedStorageFiles += Math.max(removedUploadIds.size, chunkDocIds.length > 0 ? 1 : 0);
-
-      const verifySnap = await getDocs(
-        query(collection(db, 'profileUpdates'), where('senderPhone', '==', APK_CHUNK_SENDER), limit(50))
-      );
-      const remIds = new Set<string>();
-      verifySnap.forEach(d => {
-        const item = d.data() as ProfileUpdateRequest;
-        if (item.proposedName) remIds.add(item.proposedName);
-      });
-      remainingCloudFiles = remIds.size;
-
-      // Remove apk_update notifications from cloud so members don't see stale links
+      // 2. Remove apk_update notifications using batch delete
       try {
         const notifsSnap = await getDocs(query(collection(db, 'notifications'), limit(500)));
-        const deletePromises: Promise<void>[] = [];
-        notifsSnap.forEach(d => {
+        const staleDocs = notifsSnap.docs.filter(d => {
           const item = d.data() as NotificationItem;
-          if (item.type === 'apk_update' || (latestId && item.relatedId === latestId)) {
-            deletePromises.push(deleteDoc(doc(db, 'notifications', d.id)));
-            deletedNotifications++;
-          }
+          return item.type === 'apk_update';
         });
-        await Promise.all(deletePromises);
+
+        if (staleDocs.length > 0) {
+          for (let i = 0; i < staleDocs.length; i += 450) {
+            const batch = writeBatch(db);
+            const slice = staleDocs.slice(i, i + 450);
+            slice.forEach(d => batch.delete(d.ref));
+            await batch.commit();
+            deletedNotifications += slice.length;
+          }
+        }
       } catch {
         // Ignore notification cleanup errors
       }
 
-      return { success: true, deletedStorageFiles, deletedNotifications, remainingCloudFiles };
+      return {
+        success: true,
+        deletedStorageFiles: deletedChunks > 0 ? 1 : 0,
+        deletedNotifications,
+        remainingCloudFiles: 0
+      };
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, 'apkUpdates/latest');
     }

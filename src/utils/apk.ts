@@ -100,8 +100,9 @@ export async function triggerApkDownload(
       try {
         await TeDevoPluginExt.beginApkSave({ fileName: pkg.fileName });
         for (let i = 0; i < pkg.chunks.length; i++) {
+          const b64 = pkg.base64Chunks?.[i] || uint8ToBase64(pkg.chunks[i]);
           await TeDevoPluginExt.appendApkSaveChunk({
-            base64: uint8ToBase64(pkg.chunks[i])
+            base64: b64
           });
         }
         await TeDevoPluginExt.finishApkSave({ fileName: pkg.fileName });

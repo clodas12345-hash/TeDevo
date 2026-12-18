@@ -416,9 +416,10 @@ public class TeDevoNotifyPlugin extends Plugin {
         executor.execute(() -> {
             try {
                 File temp = new File(context.getCacheDir(), "pending_update.apk");
-                byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+                byte[] bytes = Base64.decode(b64.trim(), Base64.DEFAULT);
                 try (FileOutputStream fos = new FileOutputStream(temp, true)) {
                     fos.write(bytes);
+                    fos.flush();
                 }
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
@@ -434,6 +435,11 @@ public class TeDevoNotifyPlugin extends Plugin {
         Context context = getContext();
         String rawName = call.getString("fileName", "TeDevo.apk");
         String safeName = (rawName == null || rawName.trim().isEmpty()) ? "TeDevo.apk" : rawName.trim();
+        if (!safeName.toLowerCase().endsWith(".apk")) {
+            safeName += ".apk";
+        }
+        final String finalSafeName = safeName;
+
         if (context == null) {
             call.reject("Context unavailable");
             return;
@@ -442,70 +448,126 @@ public class TeDevoNotifyPlugin extends Plugin {
             try {
                 File temp = new File(context.getCacheDir(), "pending_update.apk");
                 if (!temp.exists() || temp.length() <= 0) {
-                    call.reject("Arquivo APK vazio.");
+                    call.reject("Arquivo APK vazio ou corrompido.");
                     return;
                 }
 
-                Uri savedUri = null;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    ContentValues values = new ContentValues();
-                    values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
-                    values.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive");
-                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-                    savedUri = context.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                    if (savedUri != null) {
-                        try (InputStream is = new FileInputStream(temp);
-                             OutputStream os = context.getContentResolver().openOutputStream(savedUri)) {
-                            if (os != null) {
-                                byte[] buf = new byte[16384];
+                // Dedicated APK update file in internal cache
+                File updateDir = new File(context.getCacheDir(), "apk_updates");
+                if (!updateDir.exists()) {
+                    updateDir.mkdirs();
+                }
+                File updateApk = new File(updateDir, finalSafeName);
+                if (updateApk.exists()) {
+                    updateApk.delete();
+                }
+
+                // Copy temp to updateApk cleanly
+                try (InputStream is = new FileInputStream(temp);
+                     OutputStream os = new FileOutputStream(updateApk)) {
+                    byte[] buf = new byte[32768];
+                    int len;
+                    while ((len = is.read(buf)) > 0) {
+                        os.write(buf, 0, len);
+                    }
+                    os.flush();
+                }
+
+                // Also save a backup copy in MediaStore Downloads for user's convenience
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ContentValues values = new ContentValues();
+                        values.put(MediaStore.Downloads.DISPLAY_NAME, finalSafeName);
+                        values.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive");
+                        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                        Uri mediaUri = context.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                        if (mediaUri != null) {
+                            try (InputStream is = new FileInputStream(updateApk);
+                                 OutputStream os = context.getContentResolver().openOutputStream(mediaUri)) {
+                                if (os != null) {
+                                    byte[] buf = new byte[32768];
+                                    int len;
+                                    while ((len = is.read(buf)) > 0) {
+                                        os.write(buf, 0, len);
+                                    }
+                                    os.flush();
+                                }
+                            }
+                        }
+                    } else {
+                        File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                        if (downloadsDir != null && (downloadsDir.exists() || downloadsDir.mkdirs())) {
+                            File dest = new File(downloadsDir, finalSafeName);
+                            try (InputStream is = new FileInputStream(updateApk);
+                                 OutputStream os = new FileOutputStream(dest)) {
+                                byte[] buf = new byte[32768];
                                 int len;
                                 while ((len = is.read(buf)) > 0) {
                                     os.write(buf, 0, len);
                                 }
+                                os.flush();
                             }
                         }
                     }
-                } else {
-                    File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-                    if (downloadsDir != null && (downloadsDir.exists() || downloadsDir.mkdirs())) {
-                        File dest = new File(downloadsDir, safeName);
-                        try (InputStream is = new FileInputStream(temp);
-                             OutputStream os = new FileOutputStream(dest, false)) {
-                            byte[] buf = new byte[16384];
-                            int len;
-                            while ((len = is.read(buf)) > 0) {
-                                os.write(buf, 0, len);
-                            }
-                        }
-                        savedUri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", dest);
-                    }
+                } catch (Exception ignored) {
                 }
 
-                if (savedUri == null) {
-                    savedUri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", temp);
-                }
+                // CRITICAL: FileProvider MUST be used for package installation!
+                final Uri installUri = FileProvider.getUriForFile(
+                    context,
+                    context.getPackageName() + ".fileprovider",
+                    updateApk
+                );
 
-                final Uri installUri = savedUri;
                 if (getActivity() != null) {
                     getActivity().runOnUiThread(() -> {
                         try {
                             Toast.makeText(
                                 context,
-                                "APK salvo em Downloads/" + safeName,
-                                Toast.LENGTH_LONG
+                                "APK baixado com sucesso! Abrindo instalador...",
+                                Toast.LENGTH_SHORT
                             ).show();
+
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                if (!context.getPackageManager().canRequestPackageInstalls()) {
+                                    Intent manageIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+                                    manageIntent.setData(Uri.parse("package:" + context.getPackageName()));
+                                    manageIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                    context.startActivity(manageIntent);
+                                    Toast.makeText(
+                                        context,
+                                        "Autorize a instalação de atualizações para o TeDevo.",
+                                        Toast.LENGTH_LONG
+                                    ).show();
+                                }
+                            }
+
                             Intent installIntent = new Intent(Intent.ACTION_VIEW);
                             installIntent.setDataAndType(installUri, "application/vnd.android.package-archive");
                             installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+
+                            java.util.List<android.content.pm.ResolveInfo> resolveList =
+                                context.getPackageManager().queryIntentActivities(installIntent, PackageManager.MATCH_DEFAULT_ONLY);
+                            for (android.content.pm.ResolveInfo ri : resolveList) {
+                                if (ri.activityInfo != null && ri.activityInfo.packageName != null) {
+                                    context.grantUriPermission(
+                                        ri.activityInfo.packageName,
+                                        installUri,
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                    );
+                                }
+                            }
+
                             context.startActivity(installIntent);
-                        } catch (Exception ignored) {
+                        } catch (Exception ex) {
+                            Toast.makeText(context, "Erro ao abrir instalador: " + ex.getMessage(), Toast.LENGTH_LONG).show();
                         }
                     });
                 }
 
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
-                ret.put("savedPath", "Downloads/" + safeName);
+                ret.put("savedPath", updateApk.getAbsolutePath());
                 call.resolve(ret);
             } catch (Exception ex) {
                 call.reject(ex.getMessage());
