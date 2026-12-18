@@ -845,7 +845,7 @@ export function SettingsModal({
                   <input
                     ref={apkFileInputRef}
                     type="file"
-                    accept=".apk,application/vnd.android.package-archive,*/*"
+                    accept=".apk,.zip,application/vnd.android.package-archive,application/zip,*/*"
                     onChange={handleApkFileSelected}
                     className="hidden"
                   />

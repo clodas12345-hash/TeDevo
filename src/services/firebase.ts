@@ -2936,17 +2936,16 @@ export const firebaseDbService = {
       throw new Error('Somente o número autorizado (11 95329-2570) pode enviar arquivos APK para a nuvem.');
     }
     if (!file) {
-      throw new Error('Selecione um arquivo .apk válido.');
-    }
-    const lowerName = (file.name || '').toLowerCase();
-    if (!lowerName.endsWith('.apk')) {
-      throw new Error('O arquivo selecionado precisa ter a extensão .apk.');
+      throw new Error('Selecione um arquivo válido.');
     }
     if (file.size <= 0 || file.size > 110 * 1024 * 1024) {
-      throw new Error('Tamanho de APK inválido (máximo permitido: 110 MB).');
+      throw new Error('Tamanho de arquivo inválido (máximo permitido: 110 MB).');
     }
 
-    const safeFileName = (file.name || 'TeDevo.apk').replace(/[^\w.\-() ]+/g, '_').slice(0, 120) || 'TeDevo.apk';
+    const rawName = (file.name || 'TeDevo.apk');
+    const safeFileName = (rawName.toLowerCase().endsWith('.zip') ? rawName.slice(0, -4) + '.apk' : rawName)
+      .replace(/[^\w.\-() ]+/g, '_')
+      .slice(0, 120) || 'TeDevo.apk';
     const uploadId = `apk_${Date.now()}`;
     const totalChunks = Math.ceil(file.size / APK_RAW_CHUNK_BYTES);
     const now = new Date();
